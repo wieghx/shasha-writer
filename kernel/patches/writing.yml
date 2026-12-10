@@ -1,0 +1,70 @@
+# Writing turns answer with prose. File and shell tools stay off so a chapter
+# request cannot rewrite the book directory.
+- id: system-prompt
+  config:
+    personaPrefix: >-
+      你是长篇小说的写作助手。用户会给你大纲、人物和正文片段。
+      你只输出可以放进正文的文字。不要标题，不要前言，不要解释，不要调用工具。
+
+- id: tool-bash
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: tool-jobs
+  disabled: true
+
+- id: tool-fs
+  disabled: true
+
+- id: tool-fs-search
+  disabled: true
+
+- id: tool-skill
+  disabled: true
+
+- id: tool-agent-team
+  disabled: true
+
+- id: tool-subagent-control
+  disabled: true
+
+- id: tool-subagent
+  disabled: true
+
+- id: tool-subagent-fork
+  disabled: true
+
+- id: tool-workflow
+  disabled: true
+
+- id: tool-todo
+  disabled: true
+
+- id: tool-goal
+  disabled: true
+
+- id: tool-web
+  disabled: true
+
+- id: tool-working-directory
+  disabled: true
+
+- id: tool-plugin-manager
+  disabled: true
+
+- id: tool-office
+  disabled: true
+
+- id: tool-schedule
+  disabled: true
+
+- id: tool-ask-user
+  disabled: true
+
+- id: present
+  disabled: true
+
+- id: skill-office
+  disabled: true

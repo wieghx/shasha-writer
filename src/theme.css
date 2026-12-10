@@ -1,0 +1,107 @@
+/* 纸是默认。灯和墨覆盖同一组名字，界面只认这些变量。 */
+
+:root,
+:root[data-theme="paper"],
+.theme-card[data-preview="paper"] {
+  color-scheme: light;
+  --desk: #e7e0d2;
+  --paper: #f3efe6;
+  --ink: #1c1915;
+  --muted: #6e675e;
+  --faint: #8a8176;
+  --line: #e2d9cc;
+  --line-strong: #d3c6b4;
+  --bar-line: rgb(28 25 21 / 8%);
+  --fill: #fff;
+  --fill-hover: #faf6ef;
+  --fill-press: #efe6d8;
+  --fill-soft: rgb(255 252 247 / 72%);
+  --accent: #9c3b2e;
+  --accent-hover: #7d2e23;
+  --accent-press: #65241b;
+  --on-accent: #f3efe6;
+  --raised: #1c1915;
+  --on-raised: #f3efe6;
+  --danger-bg: #f6e7e2;
+  --here: rgb(156 59 46 / 8%);
+  --selection: rgb(156 59 46 / 16%);
+  --flash: rgb(156 59 46 / 22%);
+  --focus-ring: rgb(156 59 46 / 40%);
+  --quote: #c4b8a6;
+  --rule: #d9cfc0;
+  --code-bg: #efe6d8;
+  --search-bg: #fffaf3;
+  --shadow: rgb(28 25 21 / 18%);
+  --tooltip-hover: rgb(243 239 230 / 14%);
+  --chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%238a8176' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+}
+
+:root[data-theme="lamp"],
+.theme-card[data-preview="lamp"] {
+  color-scheme: light;
+  --desk: #d9c4a4;
+  --paper: #f4e6cf;
+  --ink: #2c2118;
+  --muted: #6f5844;
+  --faint: #8a715c;
+  --line: #e2cdb0;
+  --line-strong: #c9b08a;
+  --bar-line: rgb(44 33 24 / 10%);
+  --fill: #fff8ee;
+  --fill-hover: #f8ecd8;
+  --fill-press: #eddcc4;
+  --fill-soft: rgb(255 248 238 / 74%);
+  --accent: #9c3b2e;
+  --accent-hover: #7d2e23;
+  --accent-press: #65241b;
+  --on-accent: #f4e6cf;
+  --raised: #2c2118;
+  --on-raised: #f4e6cf;
+  --danger-bg: #f3ddd4;
+  --here: rgb(156 59 46 / 10%);
+  --selection: rgb(156 59 46 / 18%);
+  --flash: rgb(156 59 46 / 24%);
+  --focus-ring: rgb(156 59 46 / 40%);
+  --quote: #c4a888;
+  --rule: #ddc8aa;
+  --code-bg: #eddcc4;
+  --search-bg: #fff6ea;
+  --shadow: rgb(44 33 24 / 18%);
+  --tooltip-hover: rgb(244 230 207 / 16%);
+  --chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%236f5844' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+}
+
+:root[data-theme="ink"],
+.theme-card[data-preview="ink"] {
+  color-scheme: dark;
+  --desk: #141210;
+  --paper: #1c1916;
+  --ink: #f0e8dc;
+  --muted: #b3a89c;
+  --faint: #9c9288;
+  --line: rgb(240 232 220 / 14%);
+  --line-strong: rgb(240 232 220 / 24%);
+  --bar-line: rgb(240 232 220 / 10%);
+  --fill: #26221e;
+  --fill-hover: #2e2924;
+  --fill-press: #38322c;
+  --fill-soft: rgb(240 232 220 / 7%);
+  --accent: #e08b7c;
+  --accent-hover: #e8a396;
+  --accent-press: #c96d5e;
+  --on-accent: #1c1916;
+  --raised: #f0e8dc;
+  --on-raised: #1c1916;
+  --danger-bg: #3a2420;
+  --here: rgb(224 139 124 / 16%);
+  --selection: rgb(224 139 124 / 28%);
+  --flash: rgb(224 139 124 / 34%);
+  --focus-ring: rgb(224 139 124 / 55%);
+  --quote: #6e6256;
+  --rule: #3a342c;
+  --code-bg: #2a2520;
+  --search-bg: #26221e;
+  --shadow: rgb(0 0 0 / 45%);
+  --tooltip-hover: rgb(28 25 22 / 8%);
+  --chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23b3a89c' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+}

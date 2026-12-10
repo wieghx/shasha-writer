@@ -6,9 +6,13 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "tsc && vite build",
+    "build": "npm run typecheck && vite build",
     "start": "electron .",
     "preview": "vite preview",
+    "typecheck": "tsc --noEmit --pretty false -p tsconfig.json && tsc --noEmit --pretty false -p tsconfig.node.json",
+    "lint": "eslint .",
+    "test": "node --test kernel/test/*.js && node --experimental-strip-types --test src/*.test.ts",
+    "check": "npm run typecheck && npm run lint && npm test",
     "kernel:doctor": "npm --prefix kernel run doctor"
   },
   "dependencies": {
@@ -25,11 +29,16 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
     "electron": "^45.6.2",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
     "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0",
     "vite": "^8.0.16"
   }
 }

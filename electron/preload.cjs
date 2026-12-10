@@ -7,4 +7,40 @@ contextBridge.exposeInMainWorld("shasha", {
   openExternal(url) {
     return ipcRenderer.invoke("open-external", url);
   },
+  settingsGet() {
+    return ipcRenderer.invoke("settings-get");
+  },
+  settingsSave(patch) {
+    return ipcRenderer.invoke("settings-save", patch);
+  },
+  localModels(baseURL) {
+    return ipcRenderer.invoke("local-models", baseURL);
+  },
+  libraryList() {
+    return ipcRenderer.invoke("library-list");
+  },
+  libraryOpen(target) {
+    return ipcRenderer.invoke("library-open", target);
+  },
+  libraryCreate(book) {
+    return ipcRenderer.invoke("library-create", book);
+  },
+  librarySave(book) {
+    return ipcRenderer.invoke("library-save", book);
+  },
+  chapterCreate(bookId) {
+    return ipcRenderer.invoke("chapter-create", bookId);
+  },
+  chapterRemove(bookId, chapterId) {
+    return ipcRenderer.invoke("chapter-remove", bookId, chapterId);
+  },
+  chapterRead(bookId, chapterId) {
+    return ipcRenderer.invoke("chapter-read", bookId, chapterId);
+  },
+  write(body) {
+    return ipcRenderer.invoke("write", body);
+  },
+  appearanceSet(theme, preference) {
+    return ipcRenderer.invoke("appearance-set", { theme, preference });
+  },
 });

@@ -29,3 +29,5 @@ Shasha Writer 是给长篇小说用的桌面软件。改代码时守住下面这
 ## 仓库
 
 `node_modules/`、`dist/`、`kernel/var/` 留在 Git 之外。`kernel/var/` 里会有凭据。
+
+架构、书在磁盘上的放法、或路线变了，同一笔提交里更新 `docs/`。没有这类变化就别改文档。

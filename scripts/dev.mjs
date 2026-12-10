@@ -14,7 +14,7 @@ if (!url) {
   process.exit(1);
 }
 
-const env = { ...process.env, VITE_DEV_SERVER_URL: url };
+const env = { ...process.env, VITE_DEV_SERVER_URL: url, SHASHA_NODE: process.execPath };
 delete env.ELECTRON_RUN_AS_NODE;
 
 const child = spawn(electronPath, ["."], {
