@@ -26,7 +26,7 @@ import {
 import { Rail, type ShelfTab } from "./Rail";
 import { RailEdge } from "./RailEdge";
 import { RAIL_KEY, parseRails, railColumn, type RailLayout } from "./rails";
-import { SettingsScreen } from "./Settings";
+import { SettingsScreen, type SettingsPage } from "./Settings";
 import { Talk, type TalkTurn } from "./Talk";
 import { resolveMention } from "./mentions";
 import { applyEdit, castBrief, displayRedact, excerpt } from "./text";
@@ -101,6 +101,7 @@ function bootApp() {
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("desk");
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>("look");
   const [library, setLibrary] = useState<Library>({ activeId: "", books: [] });
   const [book, setBook] = useState<BookSummary | null>(null);
   const [title, setTitle] = useState("");
@@ -363,8 +364,9 @@ export default function App() {
     }
   }
 
-  function openSettings() {
+  function openSettings(page: SettingsPage = "look") {
     setNotice("");
+    setSettingsPage(page);
     if (screen === "desk") {
       holdSheet();
       setMark(null);
@@ -403,7 +405,7 @@ export default function App() {
     if (!hit.ok) {
       setTurns((list) => [
         ...list,
-        { id: freshId(), from: "model", text: hit.message, error: true },
+        { id: freshId(), from: "model", text: hit.message, error: true, settingsPage: "roles" },
       ]);
       return;
     }
@@ -431,6 +433,7 @@ export default function App() {
             from: "model",
             text: displayRedact(result.message || "模型没有写完。"),
             error: true,
+            settingsPage: result.code === "missing-key" ? hit.role.route : "roles",
           },
         ]);
         return;
@@ -656,6 +659,11 @@ export default function App() {
           value={settings}
           busy={savingSettings}
           notice={notice}
+          page={settingsPage}
+          onPage={(next) => {
+            setNotice("");
+            setSettingsPage(next);
+          }}
           onSave={saveSettings}
           onBack={() => setScreen("desk")}
         />
@@ -740,7 +748,7 @@ export default function App() {
             onDraft={setTalkDraft}
             onSend={() => void sendTalk()}
             onApply={applyTurn}
-            onOpenSettings={openSettings}
+            onOpenSettings={(next) => openSettings(next)}
             open={rails.assistOpen}
             onToggle={() => toggleRail("assist")}
           />

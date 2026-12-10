@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { mentionQuery } from "./mentions";
+import type { SettingsPage } from "./Settings";
 import type { ModelRole } from "./types";
 
 export type TalkTurn = {
@@ -10,6 +11,7 @@ export type TalkTurn = {
   edit?: { from: number; to: number; snapshot: string; kind: "continue" | "polish" };
   note?: string;
   error?: boolean;
+  settingsPage?: SettingsPage;
 };
 
 export function Talk({
@@ -33,7 +35,7 @@ export function Talk({
   onDraft: (value: string) => void;
   onSend: () => void;
   onApply: (id: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (page: SettingsPage) => void;
   open: boolean;
   onToggle: () => void;
 }) {
@@ -80,7 +82,7 @@ export function Talk({
         {turns.length === 0 ? (
           <p className="quiet-line">
             选中一段文字，输入 @
-            <button type="button" className="link" onClick={onOpenSettings}>
+            <button type="button" className="link" onClick={() => onOpenSettings("roles")}>
               设置里的称呼
             </button>
             ，告诉它怎么改。
@@ -92,7 +94,7 @@ export function Talk({
             <p>{turn.text}</p>
             {turn.note ? <p className="quiet-line">{turn.note}</p> : null}
             {turn.error ? (
-              <button type="button" className="link" onClick={onOpenSettings}>
+              <button type="button" className="link" onClick={() => onOpenSettings(turn.settingsPage ?? "roles")}>
                 打开设置
               </button>
             ) : null}
