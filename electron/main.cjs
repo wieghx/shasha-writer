@@ -231,7 +231,7 @@ app.whenReady().then(() => {
     return kernelCall("chapter-read", { id: bookId, chapterId }, 30_000);
   });
   ipcMain.handle("write", (_event, body) => {
-    if (!body || (body.kind !== "continue" && body.kind !== "polish")) {
+    if (!body || (body.kind !== "continue" && body.kind !== "polish" && body.kind !== "edit")) {
       throw new Error("不知道要续写还是润色。");
     }
     return kernelCall("write", { ...body, novelDir: novelDir(body.bookId) }, 200_000);

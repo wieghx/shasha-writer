@@ -6,10 +6,8 @@ import {
   EditorView,
   keymap,
   placeholder as placeholderExt,
-  showTooltip,
   ViewPlugin,
   type DecorationSet,
-  type Tooltip,
   type ViewUpdate,
 } from "@codemirror/view";
 import { LiveMarkdown, type LiveMarkdownHandle } from "cm-live-markdown/react";
@@ -63,13 +61,6 @@ const editorExtras: Extension[] = [
 
 export type InkMark = { id: number; from: number; to: number };
 
-/** 选区浮条在编辑器创建时挂上，点击时读这里的当前动作。 */
-export const sheetActions = {
-  busy: false,
-  polish() {},
-  continue() {},
-};
-
 const setInk = StateEffect.define<{ from: number; to: number } | null>();
 const inkMark = Decoration.mark({ class: "ink-flash" });
 
@@ -119,44 +110,7 @@ const paragraphIndent = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-function selectionBar() {
-  const dom = document.createElement("div");
-  dom.className = "sel-bar";
-  const polish = actionButton("润色", () => sheetActions.polish());
-  const cont = actionButton("续写", () => sheetActions.continue());
-  dom.append(polish, cont);
-  return {
-    dom,
-    offset: { x: 0, y: 8 },
-    update() {
-      polish.disabled = sheetActions.busy;
-      cont.disabled = sheetActions.busy;
-    },
-  };
-}
-
-function actionButton(label: string, run: () => void) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = label;
-  button.addEventListener("mousedown", (event) => event.preventDefault());
-  button.addEventListener("click", run);
-  return button;
-}
-
-const selectionTooltip = showTooltip.compute(["selection"], (state): Tooltip | null => {
-  const range = state.selection.main;
-  if (range.empty || countZi(state.doc.sliceString(range.from, range.to)) === 0) return null;
-  return {
-    pos: range.from,
-    end: range.to,
-    above: true,
-    strictSide: true,
-    create: selectionBar,
-  };
-});
-
-const sharedDesk: Extension[] = [inkField, selectionTooltip];
+const sharedDesk: Extension[] = [inkField];
 
 let typewriterFrame = 0;
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -23,9 +24,10 @@ const DEFAULTS = {
   gatewayModel: "",
   localBaseURL: DEFAULT_LOCAL_BASE,
   localModel: "",
+  roles: [],
 };
 
-const MISSING = "还没有接上模型。打开设置，接上 DeepSeek、小米、千问，或本机的 Ollama。";
+const MISSING_ROUTE = "这个角色用的模型还没接上。打开设置，把密钥和模型填好。";
 
 function settingsPath(home) {
   return path.join(home, "shasha-settings.json");
@@ -58,11 +60,41 @@ async function readSettings(home) {
         ? parsed.localBaseURL
         : DEFAULTS.localBaseURL,
       localModel: typeof parsed?.localModel === "string" ? parsed.localModel : "",
+      roles: normalizeRoles(parsed?.roles, false),
     };
   } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return { ...DEFAULTS };
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      return { ...DEFAULTS, roles: [] };
+    }
     throw new Error("设置读不了。", { cause: error });
   }
+}
+
+function normalizeRoles(raw, strict) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    if (!strict) return [];
+    throw new Error("角色格式不对。");
+  }
+  if (raw.length > 8) throw new Error("角色最多八个。");
+  const roles = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const mention = item && typeof item.mention === "string" ? item.mention.trim() : "";
+    const route = item && ROUTES.includes(item.route) ? item.route : "";
+    const mentionOk = /^[\p{L}\p{N}_-]{1,16}$/u.test(mention) && !seen.has(mention);
+    if (!item || typeof item !== "object" || !mentionOk || !route) {
+      if (!strict) continue;
+      if (!mention) throw new Error("给角色起一个称呼。");
+      if (!mentionOk) throw new Error(seen.has(mention) ? "两个角色不要用同一个称呼。" : "称呼用文字或数字，不要空格。");
+      throw new Error("给角色选一个模型。");
+    }
+    seen.add(mention);
+    const brief = typeof item.brief === "string" ? item.brief.trim().slice(0, 400) : "";
+    const id = typeof item.id === "string" && /^[0-9a-f-]{8,40}$/i.test(item.id) ? item.id : randomUUID();
+    roles.push({ id, mention, brief, route });
+  }
+  return roles;
 }
 
 function normalizeBaseURL(raw) {
@@ -102,6 +134,7 @@ async function writeSettings(home, settings) {
     gatewayModel: settings.gatewayModel,
     localBaseURL: settings.localBaseURL,
     localModel: settings.localModel,
+    roles: settings.roles,
   };
   await writeFile(tmp, `${JSON.stringify(body, null, 2)}\n`);
   await rename(tmp, file);
@@ -237,8 +270,22 @@ export async function publicSettings(home) {
     catalog: await publicCatalog(),
     gatewayKey,
     localKey,
+    roles: settings.roles,
     ready,
   };
+}
+
+function routeReady(settings, route) {
+  if (route === "deepseek") return settings.deepseekKey.configured;
+  if (route === "catalog") {
+    const known = settings.catalog.some((item) => (
+      item.id === settings.catalogProvider && item.models.some((model) => model.id === settings.catalogModel)
+    ));
+    return Boolean(settings.catalogKey.configured && known);
+  }
+  if (route === "gateway") return Boolean(settings.gatewayKey.configured && settings.gatewayBaseURL && settings.gatewayModel);
+  if (route === "local") return settings.localBaseURL !== "" && settings.localModel !== "";
+  return false;
 }
 
 function optionalText(value) {
@@ -276,6 +323,7 @@ export async function saveSettings(home, patch) {
   if (localBase !== undefined && localBase.trim() !== "") next.localBaseURL = normalizeLocalBaseURL(localBase);
   const localModel = optionalText(patch.localModel);
   if (localModel !== undefined && localModel.trim() !== "") next.localModel = normalizeLocalModelId(localModel);
+  if (patch.roles !== undefined) next.roles = normalizeRoles(patch.roles, true);
   if (next.active === "gateway") {
     next.gatewayBaseURL = normalizeBaseURL(next.gatewayBaseURL);
     next.gatewayModel = normalizeModelId(next.gatewayModel);
@@ -314,12 +362,13 @@ export async function saveSettings(home, patch) {
   return publicSettings(home);
 }
 
-export async function routeFor(home) {
+export async function routeFor(home, route) {
   const settings = await publicSettings(home);
-  if (!settings.ready) {
-    return { ok: false, code: "missing-key", message: MISSING };
+  const which = ROUTES.includes(route) ? route : settings.active;
+  if (!routeReady(settings, which)) {
+    return { ok: false, code: "missing-key", message: MISSING_ROUTE };
   }
-  if (settings.active === "catalog") {
+  if (which === "catalog") {
     const patch = await writeCatalogPatch(home, settings);
     return {
       ok: true,
@@ -328,7 +377,7 @@ export async function routeFor(home) {
       patches: patch ? [patch] : [],
     };
   }
-  if (settings.active === "gateway") {
+  if (which === "gateway") {
     const patch = await writeGatewayPatch(home, settings);
     return {
       ok: true,
@@ -337,7 +386,7 @@ export async function routeFor(home) {
       patches: [patch],
     };
   }
-  if (settings.active === "local") {
+  if (which === "local") {
     await ensureLocalCredential(home);
     const patch = await writeLocalPatch(home, settings);
     return {

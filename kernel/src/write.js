@@ -11,6 +11,9 @@ const MISSING = "还没有接上模型。打开设置，接上 DeepSeek、小米
  * @param {string} home
  * @param {{
  *   kind?: string,
+ *   route?: string,
+ *   ask?: string,
+ *   role?: string,
  *   outline?: string,
  *   beat?: string,
  *   characters?: string,
@@ -24,13 +27,16 @@ const MISSING = "还没有接上模型。打开设置，接上 DeepSeek、小米
  * }} input
  */
 export async function writeTurn(home, input) {
-  const kind = input.kind === "polish" ? "polish" : input.kind === "continue" ? "continue" : "";
+  const kind = input.kind === "polish" || input.kind === "continue" || input.kind === "edit" ? input.kind : "";
   if (!kind) return { ok: false, code: "bad-request", message: "不知道要续写还是润色。" };
   const selection = typeof input.selection === "string" ? input.selection : "";
   if (kind === "polish" && selection.trim() === "") {
     return { ok: false, code: "need-selection", message: "先在正文里选中要润色的段落。" };
   }
-  const route = await routeFor(home);
+  if (kind === "edit" && (typeof input.ask !== "string" || input.ask.trim() === "")) {
+    return { ok: false, code: "bad-request", message: "先写一句要它怎么改。" };
+  }
+  const route = await routeFor(home, input.route);
   if (!route.ok) return { ok: false, code: route.code, message: route.message || MISSING };
 
   const textOf = (value) => (typeof value === "string" ? value : "");
@@ -43,6 +49,8 @@ export async function writeTurn(home, input) {
     reference: textOf(input.reference),
     referenceTitle: textOf(input.referenceTitle),
     polishStyle: input.polishStyle === "tight" || input.polishStyle === "human" ? input.polishStyle : "plain",
+    ask: textOf(input.ask),
+    role: textOf(input.role),
     before: textOf(input.before),
     selection,
     after: textOf(input.after),

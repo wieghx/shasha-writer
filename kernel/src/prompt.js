@@ -17,6 +17,46 @@ function capEnd(text, max) {
   return value.slice(value.length - max);
 }
 
+function editPrompt(input) {
+  const brief = capStart(input.role ?? "", 400) || "你是文字编辑。";
+  const ask = capStart(input.ask ?? "", 1000) || "按角色改这一段。";
+  const selection = capStart(input.selection ?? "", SELECTION);
+  const task = selection
+    ? "用户选中了一段正文。按你的角色和用户的话改它。只输出用来替换选段的文字。"
+    : "用户没有选中文字。按你的角色和用户的话，写出要放在光标处的正文。只输出这段正文。";
+  const outline = capStart(input.outline ?? "", NOTE) || "（还没有总纲）";
+  const beat = capStart(input.beat ?? "", NOTE) || "（还没有章纲）";
+  const characters = capStart(input.characters ?? "", NOTE) || "（还没有人物）";
+  const before = capEnd(input.before ?? "", BEFORE) || "（没有）";
+  const after = capStart(input.after ?? "", AFTER) || "（没有）";
+  return [
+    `你的角色：${brief}`,
+    task,
+    "不要标题，不要解释，不要用引号把整段包起来。",
+    "",
+    "用户说：",
+    ask,
+    "",
+    "总纲：",
+    outline,
+    "",
+    "章纲：",
+    beat,
+    "",
+    "人物：",
+    characters,
+    "",
+    "插入点前：",
+    before,
+    "",
+    "选中：",
+    selection || "（没有选中）",
+    "",
+    "插入点后：",
+    after,
+  ].join("\n");
+}
+
 function capStart(text, max) {
   const value = text.trim();
   if (value.length <= max) return value;
@@ -39,6 +79,7 @@ function capStart(text, max) {
  * }} input
  */
 export function buildPrompt(input) {
+  if (input.kind === "edit") return editPrompt(input);
   const style = input.polishStyle === "tight" || input.polishStyle === "human" ? input.polishStyle : "plain";
   const task = input.kind === "polish"
     ? POLISH[style]

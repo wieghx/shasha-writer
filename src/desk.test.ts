@@ -33,6 +33,7 @@ function settings(patch: Partial<PublicSettings>): PublicSettings {
     localBaseURL: "",
     localModel: "",
     localKey: { configured: false, masked: "" },
+    roles: [],
     ready: false,
     ...patch,
   };

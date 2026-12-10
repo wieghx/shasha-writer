@@ -215,6 +215,30 @@ test("local route keeps a real key out of the patch", async () => {
   }
 });
 
+test("roles round-trip without secrets", async () => {
+  const home = await tempDir();
+  try {
+    const saved = await saveSettings(home, {
+      roles: [
+        { id: "11111111-1111-4111-8111-111111111111", mention: "编辑", brief: "只改选段。", route: "local" },
+      ],
+    });
+    assert.equal(saved.roles.length, 1);
+    assert.equal(saved.roles[0].mention, "编辑");
+    assert.equal(saved.roles[0].route, "local");
+    assert.equal(saved.roles[0].brief, "只改选段。");
+    const again = await publicSettings(home);
+    assert.equal(again.roles[0].mention, "编辑");
+    assert.equal(JSON.stringify(again).includes(SECRET), false);
+    await assert.rejects(
+      () => saveSettings(home, { roles: [{ mention: "编辑 二", brief: "", route: "local" }] }),
+      /空格/,
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("local model list reads ollama tags and the openai list", async () => {
   const server = createServer((request, response) => {
     if (request.url === "/api/tags") {
@@ -453,6 +477,19 @@ test("prompt carries the book context", () => {
   assert.match(tight, /收紧/);
   const human = buildPrompt({ kind: "polish", polishStyle: "human", selection: "她没有回头。" });
   assert.match(human, /模型腔/);
+  const edited = buildPrompt({
+    kind: "edit",
+    role: "你是文字编辑。",
+    ask: "改短一点",
+    selection: "她没有回头。",
+    outline: "雨夜",
+  });
+  assert.match(edited, /你的角色：你是文字编辑。/);
+  assert.match(edited, /用户说：/);
+  assert.match(edited, /改短一点/);
+  assert.match(edited, /替换选段/);
+  const inserted = buildPrompt({ kind: "edit", ask: "写下一句", selection: "" });
+  assert.match(inserted, /光标处/);
 });
 
 test("errors lose stored secrets", async () => {
@@ -470,6 +507,9 @@ test("errors lose stored secrets", async () => {
     assert.equal(missing.ok, false);
     assert.equal(missing.code, "missing-key");
     assert.equal(JSON.stringify(missing).includes(SECRET), false);
+    const emptyAsk = await writeTurn(empty, { kind: "edit", novelDir: empty, ask: "  ", selection: "一句" });
+    assert.equal(emptyAsk.ok, false);
+    assert.equal(emptyAsk.code, "bad-request");
   } finally {
     await rm(home, { recursive: true, force: true });
     await rm(empty, { recursive: true, force: true });

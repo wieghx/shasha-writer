@@ -1,5 +1,7 @@
 export type KeyView = { configured: boolean; masked: string };
 
+export type ModelRoute = "deepseek" | "catalog" | "gateway" | "local";
+
 export type CatalogModel = { id: string; name: string };
 
 export type CatalogProvider = { id: string; name: string; models: CatalogModel[] };
@@ -23,6 +25,7 @@ export type PublicSettings = {
   localBaseURL: string;
   localModel: string;
   localKey: KeyView;
+  roles: ModelRole[];
   ready: boolean;
 };
 
@@ -43,6 +46,7 @@ export type SettingsPatch = {
   localModel?: string;
   localKey?: string;
   clearLocalKey?: boolean;
+  roles?: ModelRole[];
 };
 
 export type BookSummary = { id: string; title: string; updatedAt: string };
@@ -78,16 +82,26 @@ export type ChapterText = {
 
 export type PolishStyle = "plain" | "tight" | "human";
 
+export type ModelRole = {
+  id: string;
+  mention: string;
+  brief: string;
+  route: ModelRoute;
+};
+
 export type WriteRequest = {
   bookId: string;
-  kind: "continue" | "polish";
+  kind: "continue" | "polish" | "edit";
+  route?: ModelRoute;
+  ask?: string;
+  role?: string;
   outline: string;
   beat: string;
   characters: string;
-  direction: string;
-  reference: string;
-  referenceTitle: string;
-  polishStyle: PolishStyle;
+  direction?: string;
+  reference?: string;
+  referenceTitle?: string;
+  polishStyle?: PolishStyle;
   before: string;
   selection: string;
   after: string;

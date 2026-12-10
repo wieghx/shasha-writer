@@ -1,7 +1,8 @@
 import { useState } from "react";
+import { routeLabel } from "./mentions";
 import { providerLabel } from "./provider-label";
 import { ThemePicker } from "./ThemePicker";
-import type { CatalogProvider, LocalModelInfo, PublicSettings, SettingsPatch } from "./types";
+import type { CatalogProvider, LocalModelInfo, ModelRole, ModelRoute, PublicSettings, SettingsPatch } from "./types";
 
 const DEFAULT_LOCAL = "http://127.0.0.1:11434/v1";
 
@@ -49,6 +50,7 @@ export function SettingsScreen({
   const [localModels, setLocalModels] = useState<LocalModelInfo[]>([]);
   const [listNote, setListNote] = useState("");
   const [listing, setListing] = useState(false);
+  const [roles, setRoles] = useState<ModelRole[]>(value.roles ?? []);
   const [error, setError] = useState("");
   const [source, setSource] = useState(value);
   if (value !== source) {
@@ -61,6 +63,31 @@ export function SettingsScreen({
     setGatewayModel(value.gatewayModel);
     setLocalBaseURL(value.localBaseURL || DEFAULT_LOCAL);
     setLocalModel(value.localModel || "");
+    setRoles(value.roles ?? []);
+  }
+
+  function patchRole(id: string, patch: Partial<ModelRole>) {
+    setRoles((current) => current.map((role) => (role.id === id ? { ...role, ...patch } : role)));
+  }
+
+  function addRole() {
+    setRoles((current) => {
+      if (current.length >= 8) return current;
+      return [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          mention: "",
+          brief: "按用户的话改选中的段落，只输出改好的文字。",
+          route: active,
+        },
+      ];
+    });
+  }
+
+  function chooseRoute(id: string, route: string) {
+    if (route !== "deepseek" && route !== "catalog" && route !== "gateway" && route !== "local") return;
+    patchRole(id, { route });
   }
 
   const provider = value.catalog.find((item) => item.id === catalogProvider);
@@ -92,6 +119,7 @@ export function SettingsScreen({
       gatewayModel,
       localBaseURL,
       localModel,
+      roles,
     };
     if (deepseekKey.trim()) patch.deepseekKey = deepseekKey.trim();
     else if (clearDeepseek) patch.clearDeepseekKey = true;
@@ -401,6 +429,50 @@ export function SettingsScreen({
             </label>
           ) : null}
         </div>
+      ) : null}
+      <h2>对话角色</h2>
+      <p className="quiet-line">每个称呼绑一路已经接好的模型。在右边的对话框里用 @称呼 点它，它就按这里写的角色改选中的文字。</p>
+      {roles.map((role) => (
+        <div className="role-card" key={role.id}>
+          <label className="field">
+            <span>称呼</span>
+            <input
+              value={role.mention}
+              maxLength={16}
+              aria-label="称呼"
+              placeholder="编辑"
+              onChange={(event) => patchRole(role.id, { mention: event.target.value.trim() })}
+            />
+          </label>
+          <label className="field">
+            <span>用哪个模型</span>
+            <select aria-label="用哪个模型" value={role.route} onChange={(event) => chooseRoute(role.id, event.target.value)}>
+              {(["deepseek", "catalog", "gateway", "local"] as ModelRoute[]).map((route) => (
+                <option key={route} value={route}>
+                  {routeLabel(route, value)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>角色</span>
+            <textarea
+              value={role.brief}
+              maxLength={400}
+              aria-label="角色"
+              placeholder="你是文字编辑。只改选中的段落，保持已经发生的事。"
+              onChange={(event) => patchRole(role.id, { brief: event.target.value })}
+            />
+          </label>
+          <button type="button" className="quiet" onClick={() => setRoles(roles.filter((item) => item.id !== role.id))}>
+            去掉这个角色
+          </button>
+        </div>
+      ))}
+      {roles.length < 8 ? (
+        <button type="button" className="quiet" onClick={addRole}>
+          加上角色
+        </button>
       ) : null}
       {error ? <p className="note">{error}</p> : null}
       {notice ? <p className="quiet-line">{notice}</p> : null}

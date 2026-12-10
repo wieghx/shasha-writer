@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Assist } from "./Assist";
 import "./App.css";
 import {
   DRAFT_KEY,
@@ -9,7 +8,6 @@ import {
   countZi,
   loadDraft,
   readPlace,
-  sheetActions,
   writePlace,
   type InkMark,
   type SheetHandle,
@@ -19,7 +17,6 @@ import {
   dirtAfterSave,
   emptyDirty,
   freshId,
-  modelLabel,
   placeKey,
   savePatch,
   settledBook,
@@ -30,7 +27,9 @@ import { Rail, type ShelfTab } from "./Rail";
 import { RailEdge } from "./RailEdge";
 import { RAIL_KEY, parseRails, railColumn, type RailLayout } from "./rails";
 import { SettingsScreen } from "./Settings";
-import { applyEdit, castBrief, displayRedact, excerpt, type EditKind } from "./text";
+import { Talk, type TalkTurn } from "./Talk";
+import { resolveMention } from "./mentions";
+import { applyEdit, castBrief, displayRedact, excerpt } from "./text";
 import type {
   BookSummary,
   ChapterSummary,
@@ -38,35 +37,12 @@ import type {
   KernelReport,
   Library,
   OpenBook,
-  PolishStyle,
   PublicSettings,
   SettingsPatch,
 } from "./types";
 
 type Mode = "text" | "live";
 type Screen = "desk" | "settings";
-
-type AssistState = {
-  status: "idle" | "writing" | "ready";
-  kind: EditKind;
-  text: string;
-  message: string;
-  missingKey: boolean;
-  from: number;
-  to: number;
-  snapshot: string;
-};
-
-const idleAssist: AssistState = {
-  status: "idle",
-  kind: "continue",
-  text: "",
-  message: "",
-  missingKey: false,
-  from: 0,
-  to: 0,
-  snapshot: "",
-};
 
 const LEGACY_DRAFT_KEY = "yuyu-writer.draft";
 
@@ -136,11 +112,6 @@ export default function App() {
   const [beat, setBeat] = useState("");
   const [cards, setCards] = useState<CharacterCard[]>([]);
   const [castOn, setCastOn] = useState<string[]>([]);
-  const [direction, setDirection] = useState("");
-  const [referenceId, setReferenceId] = useState("");
-  const [referenceTitle, setReferenceTitle] = useState("");
-  const [referenceText, setReferenceText] = useState("");
-  const [polishStyle, setPolishStyle] = useState<PolishStyle>("plain");
   const [zi, setZi] = useState(0);
   const [scope, setScope] = useState({ selected: false, zi: 0 });
   const [mark, setMark] = useState<InkMark | null>(null);
@@ -153,7 +124,9 @@ export default function App() {
   const rangeRef = useRef<[number, number]>([0, 0]);
   const [pin, setPin] = useState(0);
   const [settings, setSettings] = useState<PublicSettings | null>(null);
-  const [assist, setAssist] = useState<AssistState>(idleAssist);
+  const [turns, setTurns] = useState<TalkTurn[]>([]);
+  const [talkDraft, setTalkDraft] = useState("");
+  const [talking, setTalking] = useState(false);
   const [fault, setFault] = useState("");
   const [kernelFault, setKernelFault] = useState("");
   const [notice, setNotice] = useState("");
@@ -174,6 +147,7 @@ export default function App() {
   const markId = useRef(0);
   const commitTimer = useRef(0);
   const saveTail = useRef(Promise.resolve());
+  const talkingRef = useRef(false);
 
   function captureSheet() {
     const view = sheetRef.current?.view;
@@ -248,6 +222,7 @@ export default function App() {
 
   function showBook(opened: OpenBook) {
     const settled = settledBook(opened);
+    const sameBook = draftRef.current.id !== "" && draftRef.current.id === settled.book.id;
     window.clearTimeout(commitTimer.current);
     rememberBook(settled);
     const chapter = settled.chapters.find((item) => item.id === settled.activeChapterId);
@@ -261,15 +236,14 @@ export default function App() {
     setBeat(settled.beat);
     setCards(settled.characters);
     setCastOn(settled.characters.map((card) => card.id));
-    setDirection("");
-    setReferenceId("");
-    setReferenceTitle("");
-    setReferenceText("");
     setPin((value) => value + 1);
     setMark(null);
     locusRef.current = { zi: 0, selected: false };
     setScope({ selected: false, zi: 0 });
-    setAssist(idleAssist);
+    if (!sameBook) {
+      setTurns([]);
+      setTalkDraft("");
+    }
   }
 
   useEffect(() => {
@@ -321,7 +295,7 @@ export default function App() {
 
   async function openBook(id: string) {
     const shell = window.shasha;
-    if (!shell || id === book?.id || assist.status === "writing") return;
+    if (!shell || id === book?.id || talking) return;
     try {
       keepPlace();
       await flush();
@@ -334,7 +308,7 @@ export default function App() {
 
   async function openChapter(nextId: string) {
     const shell = window.shasha;
-    if (!shell || !book || nextId === draftRef.current.chapterId || assist.status === "writing") return;
+    if (!shell || !book || nextId === draftRef.current.chapterId || talking) return;
     try {
       keepPlace();
       await flush();
@@ -346,7 +320,7 @@ export default function App() {
 
   async function createBook() {
     const shell = window.shasha;
-    if (!shell || assist.status === "writing") return;
+    if (!shell || talking) return;
     try {
       keepPlace();
       await flush();
@@ -365,7 +339,7 @@ export default function App() {
 
   async function createChapter() {
     const shell = window.shasha;
-    if (!shell || !book || assist.status === "writing") return;
+    if (!shell || !book || talking) return;
     try {
       keepPlace();
       await flush();
@@ -378,37 +352,13 @@ export default function App() {
   async function deleteChapter() {
     const shell = window.shasha;
     const current = draftRef.current.chapterId;
-    if (!shell || !book || !current || chapters.length <= 1 || assist.status === "writing") return;
+    if (!shell || !book || !current || chapters.length <= 1 || talking) return;
     if (!window.confirm("删除这一章？正文和章纲都会去掉。")) return;
     try {
       keepPlace();
       await flush();
       showBook(await shell.chapterRemove(book.id, current));
     } catch (error) {
-      setFault(failureText(error));
-    }
-  }
-
-  async function pickReference(nextId: string) {
-    setReferenceId(nextId);
-    if (!nextId || !book) {
-      setReferenceText("");
-      setReferenceTitle("");
-      return;
-    }
-    const shell = window.shasha;
-    if (!shell) return;
-    const requestBook = book.id;
-    try {
-      const chapter = await shell.chapterRead(requestBook, nextId);
-      if (draftRef.current.id !== requestBook) return;
-      setReferenceTitle(chapter.title);
-      setReferenceText(chapter.manuscript.slice(0, 4000));
-    } catch (error) {
-      if (draftRef.current.id !== requestBook) return;
-      setReferenceId("");
-      setReferenceText("");
-      setReferenceTitle("");
       setFault(failureText(error));
     }
   }
@@ -437,75 +387,88 @@ export default function App() {
     }
   }
 
-  async function run(kind: EditKind) {
+  async function sendTalk() {
     const shell = window.shasha;
-    if (!shell || !book || assist.status === "writing") return;
+    const ask = talkDraft.trim();
+    if (!shell || !book || !ask || talkingRef.current) return;
+    const hit = resolveMention(ask, settings?.roles ?? []);
     captureSheet();
     const current = draftRef.current.manuscript;
     const range = rangeRef.current;
     const selected = current.slice(range[0], range[1]);
-    if (settings && !settings.ready) {
-      setAssist({
-        ...idleAssist,
-        kind,
-        message: "还没有接上模型。打开设置，接上 DeepSeek、小米、千问，或本机的 Ollama。",
-        missingKey: true,
-      });
+    const compact = selected.trim().replace(/\s+/g, " ");
+    const quote = compact ? (compact.length > 48 ? `${compact.slice(0, 48)}…` : compact) : undefined;
+    setTurns((list) => [...list, { id: freshId(), from: "user", text: ask, quote }]);
+    setTalkDraft("");
+    if (!hit.ok) {
+      setTurns((list) => [
+        ...list,
+        { id: freshId(), from: "model", text: hit.message, error: true },
+      ]);
       return;
     }
-    if (kind === "polish" && selected.trim() === "") {
-      setAssist({ ...idleAssist, kind, message: "先在正文里选中要润色的段落。" });
-      return;
-    }
-    setAssist({ ...idleAssist, status: "writing", kind, message: "正在写…" });
+    talkingRef.current = true;
+    setTalking(true);
     try {
       await flush();
       const slice = excerpt(current, range[0], range[1]);
       const result = await shell.write({
         bookId: book.id,
-        kind,
+        kind: "edit",
+        route: hit.role.route,
+        ask,
+        role: hit.role.brief,
         outline: draftRef.current.outline,
         beat: draftRef.current.beat,
         characters: castBrief(draftRef.current.characters, castOn),
-        direction,
-        reference: referenceId ? referenceText : "",
-        referenceTitle: referenceId ? referenceTitle : "",
-        polishStyle,
         ...slice,
       });
       if (!result.ok) {
-        setAssist({
-          ...idleAssist,
-          kind,
-          message: displayRedact(result.message || "模型没有写完。"),
-          missingKey: result.code === "missing-key",
-        });
+        setTurns((list) => [
+          ...list,
+          {
+            id: freshId(),
+            from: "model",
+            text: displayRedact(result.message || "模型没有写完。"),
+            error: true,
+          },
+        ]);
         return;
       }
-      setAssist({
-        status: "ready",
-        kind,
-        text: result.text,
-        message: "",
-        missingKey: false,
-        from: range[0],
-        to: range[1],
-        snapshot: selected,
-      });
+      setTurns((list) => [
+        ...list,
+        {
+          id: freshId(),
+          from: "model",
+          text: result.text,
+          edit: {
+            from: range[0],
+            to: range[1],
+            snapshot: selected,
+            kind: selected.trim() ? "polish" : "continue",
+          },
+        },
+      ]);
     } catch (error) {
-      setAssist({ ...idleAssist, kind, message: failureText(error) });
+      setTurns((list) => [...list, { id: freshId(), from: "model", text: failureText(error), error: true }]);
+    } finally {
+      talkingRef.current = false;
+      setTalking(false);
     }
   }
 
-  function insertResult() {
-    if (assist.status !== "ready") return;
+  function applyTurn(id: string) {
+    const turn = turns.find((item) => item.id === id);
+    if (!turn?.edit || talkingRef.current) return;
     captureSheet();
     const current = draftRef.current.manuscript;
-    if (current.slice(assist.from, assist.to) !== assist.snapshot) {
-      setAssist({ ...assist, message: "正文已经变了，重新生成一次。" });
+    if (current.slice(turn.edit.from, turn.edit.to) !== turn.edit.snapshot) {
+      setTurns((list) =>
+        list.map((item) => (item.id === id ? { ...item, note: "正文已经变了，重新生成一次。" } : item)),
+      );
       return;
     }
-    const edited = applyEdit(current, assist.from, assist.to, assist.kind, assist.text);
+    const edited = applyEdit(current, turn.edit.from, turn.edit.to, turn.edit.kind, turn.text);
     draftRef.current.manuscript = edited.text;
     dirtyRef.current.manuscript = true;
     rangeRef.current = edited.range;
@@ -514,7 +477,7 @@ export default function App() {
     setPin((value) => value + 1);
     markId.current += 1;
     setMark({ id: markId.current, from: edited.range[0], to: edited.range[1] });
-    setAssist(idleAssist);
+    setTurns((list) => list.map((item) => (item.id === id ? { ...item, edit: undefined, note: "" } : item)));
     scheduleCommit();
   }
 
@@ -603,14 +566,6 @@ export default function App() {
     setScope({ selected, zi: selectedZi });
   }
 
-  sheetActions.busy = assist.status === "writing";
-  sheetActions.polish = () => {
-    void run("polish");
-  };
-  sheetActions.continue = () => {
-    void run("continue");
-  };
-
   useEffect(() => {
     try {
       localStorage.setItem(RAIL_KEY, JSON.stringify(rails));
@@ -626,8 +581,7 @@ export default function App() {
   }
 
   const banner = fault || kernelFault;
-  const writing = assist.status === "writing";
-  const otherChapters = chapters.filter((chapter) => chapter.id !== chapterId);
+  const writing = talking;
 
   return (
     <div className="desk" data-focus={focusPage ? "page" : "desk"}>
@@ -777,26 +731,15 @@ export default function App() {
               />
             ) : null}
           </div>
-          <Assist
-            model={modelLabel(settings)}
-            ready={settings?.ready ?? false}
+          <Talk
+            roles={settings?.roles ?? []}
             busy={writing}
-            kind={assist.kind}
-            scope={scope.selected ? `选中 ${scope.zi.toLocaleString("zh-CN")} 字` : "续写接在光标后面"}
-            text={assist.text}
-            snapshot={assist.snapshot}
-            message={assist.message}
-            missingKey={assist.missingKey}
-            direction={direction}
-            chapters={otherChapters}
-            referenceId={referenceId}
-            polishStyle={polishStyle}
-            onDirection={setDirection}
-            onReference={(id) => void pickReference(id)}
-            onPolishStyle={setPolishStyle}
-            onContinue={() => void run("continue")}
-            onPolish={() => void run("polish")}
-            onInsert={insertResult}
+            turns={turns}
+            draft={talkDraft}
+            selectedZi={scope.selected ? scope.zi : 0}
+            onDraft={setTalkDraft}
+            onSend={() => void sendTalk()}
+            onApply={applyTurn}
             onOpenSettings={openSettings}
             open={rails.assistOpen}
             onToggle={() => toggleRail("assist")}

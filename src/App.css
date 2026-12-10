@@ -457,6 +457,119 @@ button:disabled {
   border-left: 1px solid var(--line);
 }
 
+.assist.talk {
+  overflow: hidden;
+  gap: 0;
+  padding: 0;
+}
+
+.assist.talk .rail-head {
+  flex: none;
+  padding: 12px 12px 8px;
+}
+
+.talk-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.bubble {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 10px;
+  background: var(--paper);
+  white-space: pre-wrap;
+}
+
+.bubble p {
+  margin: 0;
+}
+
+.bubble.user {
+  margin-left: 18px;
+}
+
+.bubble.model {
+  margin-right: 8px;
+}
+
+.bubble .quote {
+  margin-bottom: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bubble .primary,
+.bubble .link {
+  margin-top: 8px;
+}
+
+.talk-compose {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.talk-compose textarea {
+  width: 100%;
+  min-height: 4.5rem;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.mention-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.mention-menu button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 6px 8px;
+  color: var(--ink);
+  text-align: left;
+}
+
+.mention-menu button:hover {
+  background: var(--fill-soft);
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.role-card textarea {
+  flex: none;
+  height: 4.5rem;
+  min-height: 4.5rem;
+}
+
 .rail-block {
   display: flex;
   flex-direction: column;
@@ -928,30 +1041,6 @@ fieldset label,
   animation: ink-fade 1.5s var(--ease) forwards;
 }
 
-.sheet .cm-tooltip.sel-bar {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--raised);
-  box-shadow: 0 8px 20px var(--shadow);
-}
-
-.sheet .cm-tooltip.sel-bar button {
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--on-raised);
-  padding: 3px 10px;
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.sheet .cm-tooltip.sel-bar button:hover:not(:disabled) {
-  background: var(--tooltip-hover);
-}
-
 .sheet .cm-panel.cm-search {
   padding: 8px 18px;
   background: var(--search-bg);
@@ -1005,6 +1094,16 @@ fieldset label,
     border-left: 0;
     border-bottom: 1px solid var(--line);
     overflow: auto;
+  }
+
+  .assist.talk {
+    overflow: auto;
+  }
+
+  .talk-log {
+    flex: none;
+    min-height: 9rem;
+    max-height: 16rem;
   }
 
   .desk[data-focus="page"] .workspace {

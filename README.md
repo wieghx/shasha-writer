@@ -21,13 +21,13 @@ Electron，前端是 React。同一套界面在 Windows 和 macOS 上都用 Elec
 
 自检只用项目里安装的这份命令，不用 `~/.local/bin/dsh`，也不读桌面版的 `~/.dsh`。Harness 的家目录在 `kernel/var/`。
 
-`kernel/src/harness.js` 里的 `openNovelHarness` 按设置里选中的提供商和模型，对一本书开一个会话。续写和润色从主进程进内核。窗口保存密钥之后只显示脱敏结果。
+`kernel/src/harness.js` 里的 `openNovelHarness` 按角色选中的提供商和模型，对一本书开一个会话。右边的对话框从主进程进内核。窗口保存密钥之后只显示脱敏结果。
 
 ## 写
 
 正文默认是普通文字。需要时可以切到 Markdown，那一档用 [cm-live-markdown](https://github.com/Jason1258t/cm-live-markdown) 做实时预览，没有搬 Obsidian 的代码。引擎是 CodeMirror 6。
 
-`Cmd/Ctrl + B` 加粗，`I` 斜体，`F` 查找。每一本书是应用数据目录里的一个文件夹，正文、大纲、人物分开存放。设置里可以接 DeepSeek 官方，也可以接内核自带目录里的小米、千问、Kimi、智谱等提供商，或一个 OpenAI 兼容网关。保存之后窗口只显示脱敏结果。
+`Cmd/Ctrl + B` 加粗，`I` 斜体，`F` 查找。每一本书是应用数据目录里的一个文件夹，正文、大纲、人物分开存放。右边是对话框：选中一段文字，@ 设置里的角色，让它改这段。角色可以绑 DeepSeek 官方、目录里的小米、千问、Kimi、智谱等提供商、一个 OpenAI 兼容网关，或本机模型。保存之后窗口只显示脱敏结果。
 
 ## 开发
 
