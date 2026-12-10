@@ -3,7 +3,14 @@ import { providerLabel } from "./provider-label.ts";
 
 export function routeLabel(route: ModelRoute, settings: PublicSettings): string {
   if (route === "local") return settings.localModel ? `本机 ${settings.localModel}` : "本地模型";
-  if (route === "gateway") return settings.gatewayModel || "自定义网关";
+  if (route === "gateway") {
+    const gateways = settings.gateways ?? [];
+    const gateway = gateways.find((item) => item.id === settings.gatewayId)
+      ?? (gateways.length === 1 ? gateways[0] : undefined);
+    if (!gateway) return "自定义网关";
+    const name = gateway.name || gateway.id;
+    return gateway.model ? `${name} / ${gateway.model}` : name;
+  }
   if (route === "catalog") {
     const provider = settings.catalog.find((item) => item.id === settings.catalogProvider);
     const model = provider?.models.find((item) => item.id === settings.catalogModel);
@@ -11,6 +18,44 @@ export function routeLabel(route: ModelRoute, settings: PublicSettings): string 
     return "目录里的模型";
   }
   return settings.deepseekModel === "deepseek-flash" ? "DeepSeek Flash" : "DeepSeek V4 Pro";
+}
+
+export type RoleChoice = {
+  key: string;
+  label: string;
+  route: ModelRoute;
+  gatewayId: string;
+  model: string;
+};
+
+export function roleTargetKey(role: { route: ModelRoute; gatewayId?: string; model?: string }): string {
+  return `${role.route}|${role.gatewayId ?? ""}|${role.model ?? ""}`;
+}
+
+function choice(route: ModelRoute, gatewayId: string, model: string, label: string): RoleChoice {
+  return { key: roleTargetKey({ route, gatewayId, model }), label, route, gatewayId, model };
+}
+
+export function roleChoices(settings: PublicSettings): RoleChoice[] {
+  const choices = [
+    choice("deepseek", "", "", routeLabel("deepseek", settings)),
+    choice("catalog", "", "", routeLabel("catalog", settings)),
+  ];
+  const gateways = settings.gateways ?? [];
+  if (gateways.length === 0) choices.push(choice("gateway", "", "", "自定义网关"));
+  for (const gateway of gateways) {
+    const models = gateway.models.length > 0 ? gateway.models : gateway.model ? [{ id: gateway.model, name: gateway.model }] : [];
+    const name = gateway.name || gateway.id;
+    if (models.length === 0) {
+      choices.push(choice("gateway", gateway.id, "", name));
+      continue;
+    }
+    for (const model of models) {
+      choices.push(choice("gateway", gateway.id, model.id, `${name} / ${model.name || model.id}`));
+    }
+  }
+  choices.push(choice("local", "", "", routeLabel("local", settings)));
+  return choices;
 }
 
 export type MentionHit = { ok: true; role: ModelRole } | { ok: false; message: string };

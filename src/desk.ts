@@ -101,7 +101,14 @@ export function modelLabel(settings: PublicSettings | null): string {
   if (!settings) return "";
   if (!settings.ready) return settings.active === "local" ? "还没有本地模型" : "还没有密钥";
   if (settings.active === "local") return settings.localModel ? `本机 / ${settings.localModel}` : "本地模型";
-  if (settings.active === "gateway") return settings.gatewayModel || "自定义网关";
+  if (settings.active === "gateway") {
+    const gateways = settings.gateways ?? [];
+    const gateway = gateways.find((item) => item.id === settings.gatewayId)
+      ?? (gateways.length === 1 ? gateways[0] : undefined);
+    if (!gateway) return "自定义网关";
+    const name = gateway.name || gateway.id;
+    return gateway.model ? `${name} / ${gateway.model}` : name;
+  }
   if (settings.active === "catalog") {
     const provider = settings.catalog.find((item) => item.id === settings.catalogProvider);
     const model = provider?.models.find((item) => item.id === settings.catalogModel);

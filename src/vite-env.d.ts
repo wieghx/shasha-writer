@@ -20,6 +20,7 @@ interface ShashaShell {
   settingsGet(): Promise<PublicSettings>;
   settingsSave(patch: SettingsPatch): Promise<PublicSettings>;
   localModels(baseURL: string): Promise<LocalModels>;
+  gatewayModels(probe: { baseURL: string; protocol: string; key?: string; providerId?: string }): Promise<LocalModels>;
   libraryList(): Promise<Library>;
   libraryOpen(target: string | { id: string; chapterId?: string }): Promise<OpenBook>;
   libraryCreate(book: { title: string; manuscript: string; outline: string; characters: string }): Promise<OpenBook>;

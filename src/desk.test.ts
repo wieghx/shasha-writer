@@ -27,9 +27,8 @@ function settings(patch: Partial<PublicSettings>): PublicSettings {
     catalogKey: { configured: false, masked: "" },
     catalogKeys: {},
     catalog: [],
-    gatewayBaseURL: "",
-    gatewayModel: "",
-    gatewayKey: { configured: false, masked: "" },
+    gateways: [],
+    gatewayId: "",
     localBaseURL: "",
     localModel: "",
     localKey: { configured: false, masked: "" },
@@ -91,5 +90,24 @@ test("model label names the route the writer will use", () => {
       }),
     ),
     "小米 · Xiaomi / MiMo",
+  );
+  assert.equal(
+    modelLabel(
+      settings({
+        active: "gateway",
+        ready: true,
+        gatewayId: "desk",
+        gateways: [{
+          id: "desk",
+          name: "案头",
+          protocol: "anthropic-messages",
+          baseURL: "https://gateway.example",
+          model: "sonnet",
+          models: [{ id: "sonnet", name: "Sonnet" }],
+          key: { configured: true, masked: "sk-•••" },
+        }],
+      }),
+    ),
+    "案头 / sonnet",
   );
 });

@@ -66,12 +66,14 @@ books/
 | --- | --- |
 | DeepSeek | 官方，`deepseek-v4-pro` 或 `deepseek-flash` |
 | 目录 | 内核自带的提供商，如小米、千问、Kimi、智谱 |
-| 网关 | 用户填的 OpenAI 兼容地址，公网必须是 https |
+| 自定义接口 | 多家。每家一个小写 ID、一个地址、一种协议、一把密钥、至少一个模型。协议是 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini。公网必须是 https。可以读取对方的模型列表，读不到就手填 ID |
 | 本地 | 本机或局域网，默认 `http://127.0.0.1:11434/v1`，给 Ollama 用 |
 
 本地路由不要求用户自己的密钥。地址只能是回环或局域网。
 
-一次改稿仍是整段返回。提示词在 `kernel/src/prompt.js`，带上角色、用户的话、总纲、章纲、人物，以及光标前后的正文。角色记在设置里：称呼、职责，以及已经接好的一路模型。
+自定义接口写在 `shasha-settings.json` 的 `gateways` 里。密钥按接口分开放进凭据文件，补丁 `shasha-gateway.patch.yml` 只留引用。一家接口只用一种协议；`max_tokens` 这个兼容项只写在 Chat Completions 上。以前只有一条 `gatewayBaseURL` 的设置，读出来时收成一家 ID 为 `shasha-gateway` 的接口。
+
+一次改稿仍是整段返回。提示词在 `kernel/src/prompt.js`，带上角色、用户的话、总纲、章纲、人物，以及光标前后的正文。角色记在设置里：称呼、职责，以及已经接好的一路模型。自定义接口可以指定哪一家、哪一个模型。
 
 ## 检查
 

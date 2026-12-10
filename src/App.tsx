@@ -418,6 +418,8 @@ export default function App() {
         bookId: book.id,
         kind: "edit",
         route: hit.role.route,
+        gatewayId: hit.role.gatewayId,
+        model: hit.role.model,
         ask,
         role: hit.role.brief,
         outline: draftRef.current.outline,

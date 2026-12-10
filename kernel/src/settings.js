@@ -1,17 +1,26 @@
-import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { catalogEntry, listCatalog, publicCatalog } from "./catalog.js";
-import { DEEPSEEK_KEY, GATEWAY_KEY, LOCAL_KEY, describeKey, describeRefs, putKey, readKey, removeKey } from "./credentials.js";
+import { DEEPSEEK_KEY, LOCAL_KEY, describeKey, describeRefs, putKey, readKey, removeKey } from "./credentials.js";
+import {
+  LEGACY_GATEWAY_ID,
+  gatewayKeyEnv,
+  gatewayPatchDocument,
+  listGatewayModels,
+  normalizeGatewayList,
+  normalizeRoleGatewayId,
+  normalizeRoleModel,
+  pickGateway,
+} from "./gateway.js";
 import { DEFAULT_LOCAL_BASE, LOCAL_PLACEHOLDER, LOCAL_PROVIDER, listLocalModels, normalizeLocalBaseURL, normalizeLocalModelId } from "./local.js";
 
 const require = createRequire(import.meta.url);
 const YAML = require("yaml");
 
 export const DEEPSEEK_MODELS = ["deepseek-v4-pro", "deepseek-flash"];
-export const GATEWAY_PROVIDER = "shasha-gateway";
-export { LOCAL_PROVIDER, listLocalModels };
+export { LOCAL_PROVIDER, listLocalModels, listGatewayModels };
 
 const ROUTES = ["deepseek", "catalog", "gateway", "local"];
 
@@ -20,14 +29,12 @@ const DEFAULTS = {
   deepseekModel: "deepseek-v4-pro",
   catalogProvider: "",
   catalogModel: "",
-  gatewayBaseURL: "",
-  gatewayModel: "",
+  gateways: [],
+  gatewayId: "",
   localBaseURL: DEFAULT_LOCAL_BASE,
   localModel: "",
   roles: [],
 };
-
-const MISSING_ROUTE = "这个角色用的模型还没接上。打开设置，把密钥和模型填好。";
 
 function settingsPath(home) {
   return path.join(home, "shasha-settings.json");
@@ -45,17 +52,40 @@ export function localPatchPath(home) {
   return path.join(home, "shasha-local.patch.yml");
 }
 
+function storedGateways(parsed) {
+  if (Array.isArray(parsed?.gateways)) return normalizeGatewayList(parsed.gateways, false);
+  const base = typeof parsed?.gatewayBaseURL === "string" ? parsed.gatewayBaseURL : "";
+  const model = typeof parsed?.gatewayModel === "string" ? parsed.gatewayModel : "";
+  if (!base && !model) return [];
+  return normalizeGatewayList([{
+    id: LEGACY_GATEWAY_ID,
+    name: "自定义网关",
+    protocol: "openai-completions",
+    baseURL: base,
+    model,
+    models: model ? [model] : [],
+  }], false);
+}
+
+function storedGatewayId(parsed, gateways) {
+  const id = typeof parsed?.gatewayId === "string" ? parsed.gatewayId : "";
+  if (gateways.some((item) => item.id === id)) return id;
+  if (gateways.length === 1) return gateways[0].id;
+  return "";
+}
+
 async function readSettings(home) {
   try {
     const parsed = JSON.parse(await readFile(settingsPath(home), "utf8"));
     const active = ROUTES.includes(parsed?.active) ? parsed.active : "deepseek";
+    const gateways = storedGateways(parsed);
     return {
       active,
       deepseekModel: DEEPSEEK_MODELS.includes(parsed?.deepseekModel) ? parsed.deepseekModel : DEFAULTS.deepseekModel,
       catalogProvider: typeof parsed?.catalogProvider === "string" ? parsed.catalogProvider : "",
       catalogModel: typeof parsed?.catalogModel === "string" ? parsed.catalogModel : "",
-      gatewayBaseURL: typeof parsed?.gatewayBaseURL === "string" ? parsed.gatewayBaseURL : "",
-      gatewayModel: typeof parsed?.gatewayModel === "string" ? parsed.gatewayModel : "",
+      gateways,
+      gatewayId: storedGatewayId(parsed, gateways),
       localBaseURL: typeof parsed?.localBaseURL === "string" && parsed.localBaseURL.trim()
         ? parsed.localBaseURL
         : DEFAULTS.localBaseURL,
@@ -64,7 +94,7 @@ async function readSettings(home) {
     };
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-      return { ...DEFAULTS, roles: [] };
+      return { ...DEFAULTS, gateways: [], roles: [] };
     }
     throw new Error("设置读不了。", { cause: error });
   }
@@ -92,33 +122,11 @@ function normalizeRoles(raw, strict) {
     seen.add(mention);
     const brief = typeof item.brief === "string" ? item.brief.trim().slice(0, 400) : "";
     const id = typeof item.id === "string" && /^[0-9a-f-]{8,40}$/i.test(item.id) ? item.id : randomUUID();
-    roles.push({ id, mention, brief, route });
+    const gatewayId = normalizeRoleGatewayId(item.gatewayId, strict);
+    const model = normalizeRoleModel(item.model, strict);
+    roles.push({ id, mention, brief, route, gatewayId, model });
   }
   return roles;
-}
-
-function normalizeBaseURL(raw) {
-  if (typeof raw !== "string" || !raw.trim()) throw new Error("先填写网关地址。");
-  let url;
-  try {
-    url = new URL(raw.trim());
-  } catch {
-    throw new Error("网关地址无法识别。");
-  }
-  if (url.username || url.password) throw new Error("地址里不要写密钥。");
-  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error("地址要用 https。");
-  url.hash = "";
-  url.search = "";
-  url.pathname = url.pathname.replace(/\/+$/, "");
-  return url.toString().replace(/\/$/, "");
-}
-
-function normalizeModelId(raw) {
-  if (typeof raw !== "string") throw new Error("先填写模型 ID。");
-  const model = raw.trim();
-  if (!/^[\w.\-:]{1,128}$/.test(model)) throw new Error("模型 ID 只能用字母、数字、点、横线、下划线和冒号。");
-  return model;
 }
 
 async function writeSettings(home, settings) {
@@ -130,8 +138,8 @@ async function writeSettings(home, settings) {
     deepseekModel: settings.deepseekModel,
     catalogProvider: settings.catalogProvider,
     catalogModel: settings.catalogModel,
-    gatewayBaseURL: settings.gatewayBaseURL,
-    gatewayModel: settings.gatewayModel,
+    gateways: settings.gateways,
+    gatewayId: settings.gatewayId,
     localBaseURL: settings.localBaseURL,
     localModel: settings.localModel,
     roles: settings.roles,
@@ -142,28 +150,13 @@ async function writeSettings(home, settings) {
 
 export async function writeGatewayPatch(home, settings) {
   const file = gatewayPatchPath(home);
-  if (!settings.gatewayBaseURL || !settings.gatewayModel) {
+  if (!settings.gateways.length) {
     const { rm } = await import("node:fs/promises");
     await rm(file, { force: true });
     return "";
   }
-  const patch = [{
-    id: "llm-pi-ai",
-    config: {
-      providers: {
-        [GATEWAY_PROVIDER]: {
-          displayName: "自定义网关",
-          apiKeyEnv: GATEWAY_KEY,
-          api: "openai-completions",
-          baseURL: settings.gatewayBaseURL,
-          compat: { maxTokensField: "max_tokens" },
-          models: [{ id: settings.gatewayModel, name: settings.gatewayModel }],
-        },
-      },
-    },
-  }];
   const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, YAML.stringify(patch));
+  await writeFile(tmp, YAML.stringify(gatewayPatchDocument(settings.gateways)));
   await rename(tmp, file);
   return file;
 }
@@ -242,7 +235,6 @@ async function catalogKeyViews(refs) {
 export async function publicSettings(home) {
   const settings = await readSettings(home);
   const deepseekKey = viewKey(await describeKey(home, DEEPSEEK_KEY));
-  const gatewayKey = viewKey(await describeKey(home, GATEWAY_KEY));
   const storedLocal = await readKey(home, LOCAL_KEY);
   const localKey = storedLocal && storedLocal !== LOCAL_PLACEHOLDER
     ? viewKey(await describeKey(home, LOCAL_KEY))
@@ -255,20 +247,26 @@ export async function publicSettings(home) {
     entry && catalogKey.configured && entry.models.some((model) => model.id === settings.catalogModel),
   );
   const localReady = settings.localBaseURL !== "" && settings.localModel !== "";
+  const gateways = [];
+  for (const item of settings.gateways) {
+    gateways.push({ ...item, key: viewKey(await describeKey(home, gatewayKeyEnv(item.id))) });
+  }
+  const chosen = pickGateway(gateways, settings.gatewayId);
+  const gatewayReady = Boolean(chosen?.key.configured && chosen.baseURL && chosen.model);
   const ready = settings.active === "deepseek"
     ? deepseekKey.configured
     : settings.active === "catalog"
       ? catalogReady
       : settings.active === "local"
         ? localReady
-        : gatewayKey.configured && settings.gatewayBaseURL !== "" && settings.gatewayModel !== "";
+        : gatewayReady;
   return {
     ...settings,
+    gateways,
     deepseekKey,
     catalogKey,
     catalogKeys,
     catalog: await publicCatalog(),
-    gatewayKey,
     localKey,
     roles: settings.roles,
     ready,
@@ -278,12 +276,10 @@ export async function publicSettings(home) {
 function routeReady(settings, route) {
   if (route === "deepseek") return settings.deepseekKey.configured;
   if (route === "catalog") {
-    const known = settings.catalog.some((item) => (
-      item.id === settings.catalogProvider && item.models.some((model) => model.id === settings.catalogModel)
-    ));
-    return Boolean(settings.catalogKey.configured && known);
+    return Boolean(
+      settings.catalogKey.configured && settings.catalogProvider && settings.catalogModel,
+    );
   }
-  if (route === "gateway") return Boolean(settings.gatewayKey.configured && settings.gatewayBaseURL && settings.gatewayModel);
   if (route === "local") return settings.localBaseURL !== "" && settings.localModel !== "";
   return false;
 }
@@ -292,6 +288,38 @@ function optionalText(value) {
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new Error("设置格式不对。");
   return value;
+}
+
+async function assertCustomIds(providers) {
+  for (const item of providers) {
+    if (await catalogEntry(item.id)) throw new Error("这个 ID 已经是目录里的提供商。自定义接口换一个 ID。");
+  }
+}
+
+async function applyGatewayKeys(home, previous, next, rawList) {
+  const kept = new Set(next.map((item) => item.id));
+  for (const item of previous) {
+    if (!kept.has(item.id)) await removeKey(home, gatewayKeyEnv(item.id));
+  }
+  const rows = Array.isArray(rawList) ? rawList : [];
+  for (const item of next) {
+    const raw = rows.find((entry) => entry && typeof entry.id === "string" && entry.id.trim().toLowerCase() === item.id);
+    if (!raw || typeof raw !== "object") continue;
+    const key = optionalText(raw.key);
+    if (typeof key === "string" && key.trim() !== "") await putKey(home, gatewayKeyEnv(item.id), key);
+    else if (raw.clearKey === true) await removeKey(home, gatewayKeyEnv(item.id));
+  }
+}
+
+export async function probeGatewayModels(home, payload) {
+  let key = typeof payload?.key === "string" ? payload.key : "";
+  const providerId = normalizeRoleGatewayId(payload?.providerId, false);
+  if (!key.trim() && providerId) key = await readKey(home, gatewayKeyEnv(providerId));
+  return listGatewayModels({
+    baseURL: typeof payload?.baseURL === "string" ? payload.baseURL : "",
+    protocol: typeof payload?.protocol === "string" ? payload.protocol : "",
+    key,
+  });
 }
 
 /**
@@ -315,18 +343,32 @@ export async function saveSettings(home, patch) {
   if (catalogProvider !== undefined && catalogProvider.trim() !== "") next.catalogProvider = catalogProvider.trim();
   const catalogModel = optionalText(patch.catalogModel);
   if (catalogModel !== undefined && catalogModel.trim() !== "") next.catalogModel = catalogModel.trim();
-  const gatewayBase = optionalText(patch.gatewayBaseURL);
-  if (gatewayBase !== undefined && gatewayBase.trim() !== "") next.gatewayBaseURL = normalizeBaseURL(gatewayBase);
-  const gatewayModel = optionalText(patch.gatewayModel);
-  if (gatewayModel !== undefined && gatewayModel.trim() !== "") next.gatewayModel = normalizeModelId(gatewayModel);
+  if (patch.gateways !== undefined) {
+    next.gateways = normalizeGatewayList(patch.gateways, true);
+    await assertCustomIds(next.gateways);
+  }
+  if (patch.gatewayId !== undefined) {
+    const requested = optionalText(patch.gatewayId);
+    if (requested === undefined) throw new Error("设置格式不对。");
+    const trimmed = requested.trim().toLowerCase();
+    if (trimmed && !next.gateways.some((item) => item.id === trimmed)) {
+      if (patch.gateways === undefined) throw new Error("这家接口不在列表里。");
+      next.gatewayId = "";
+    } else {
+      next.gatewayId = trimmed;
+    }
+  }
+  if (!next.gateways.some((item) => item.id === next.gatewayId)) {
+    next.gatewayId = next.gateways.length === 1 ? next.gateways[0].id : "";
+  }
   const localBase = optionalText(patch.localBaseURL);
   if (localBase !== undefined && localBase.trim() !== "") next.localBaseURL = normalizeLocalBaseURL(localBase);
   const localModel = optionalText(patch.localModel);
   if (localModel !== undefined && localModel.trim() !== "") next.localModel = normalizeLocalModelId(localModel);
   if (patch.roles !== undefined) next.roles = normalizeRoles(patch.roles, true);
   if (next.active === "gateway") {
-    next.gatewayBaseURL = normalizeBaseURL(next.gatewayBaseURL);
-    next.gatewayModel = normalizeModelId(next.gatewayModel);
+    const chosen = pickGateway(next.gateways, next.gatewayId);
+    if (!chosen?.model) throw new Error(chosen ? "这家至少留一个模型 ID。" : "先加上一个自定义接口，并选定默认的一家。");
   }
   if (next.active === "local") {
     next.localBaseURL = normalizeLocalBaseURL(next.localBaseURL);
@@ -339,13 +381,11 @@ export async function saveSettings(home, patch) {
   }
 
   const deepseekKey = optionalText(patch.deepseekKey);
-  const gatewayKey = optionalText(patch.gatewayKey);
   const catalogKey = optionalText(patch.catalogKey);
   const localKey = optionalText(patch.localKey);
   if (patch.clearDeepseekKey === true) await removeKey(home, DEEPSEEK_KEY);
   if (typeof deepseekKey === "string" && deepseekKey.trim() !== "") await putKey(home, DEEPSEEK_KEY, deepseekKey);
-  if (patch.clearGatewayKey === true) await removeKey(home, GATEWAY_KEY);
-  if (typeof gatewayKey === "string" && gatewayKey.trim() !== "") await putKey(home, GATEWAY_KEY, gatewayKey);
+  if (patch.gateways !== undefined) await applyGatewayKeys(home, current.gateways, next.gateways, patch.gateways);
   if (patch.clearLocalKey === true) await removeKey(home, LOCAL_KEY);
   if (typeof localKey === "string" && localKey.trim() !== "") await putKey(home, LOCAL_KEY, localKey);
   if (next.active === "local") await ensureLocalCredential(home);
@@ -362,9 +402,28 @@ export async function saveSettings(home, patch) {
   return publicSettings(home);
 }
 
-export async function routeFor(home, route) {
+const MISSING_ROUTE = "这个角色用的模型还没接上。打开设置，把密钥和模型填好。";
+
+export async function routeFor(home, route, pick = {}) {
   const settings = await publicSettings(home);
   const which = ROUTES.includes(route) ? route : settings.active;
+  if (which === "gateway") {
+    const requested = typeof pick.gatewayId === "string" && pick.gatewayId.trim() ? pick.gatewayId.trim() : settings.gatewayId;
+    const chosen = pickGateway(settings.gateways, requested);
+    if (!chosen?.key?.configured || !chosen.model) {
+      return { ok: false, code: "missing-key", message: MISSING_ROUTE };
+    }
+    let model = chosen.model;
+    if (typeof pick.model === "string" && pick.model.trim()) {
+      const wanted = pick.model.trim();
+      if (!chosen.models.some((item) => item.id === wanted)) {
+        return { ok: false, code: "bad-request", message: "这个角色选的模型不在这家接口上。" };
+      }
+      model = wanted;
+    }
+    const patch = await writeGatewayPatch(home, settings);
+    return { ok: true, provider: chosen.id, model, patches: [patch] };
+  }
   if (!routeReady(settings, which)) {
     return { ok: false, code: "missing-key", message: MISSING_ROUTE };
   }
@@ -375,15 +434,6 @@ export async function routeFor(home, route) {
       provider: settings.catalogProvider,
       model: settings.catalogModel,
       patches: patch ? [patch] : [],
-    };
-  }
-  if (which === "gateway") {
-    const patch = await writeGatewayPatch(home, settings);
-    return {
-      ok: true,
-      provider: GATEWAY_PROVIDER,
-      model: settings.gatewayModel,
-      patches: [patch],
     };
   }
   if (which === "local") {

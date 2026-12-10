@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld("shasha", {
   localModels(baseURL) {
     return ipcRenderer.invoke("local-models", baseURL);
   },
+  gatewayModels(probe) {
+    return ipcRenderer.invoke("gateway-models", probe);
+  },
   libraryList() {
     return ipcRenderer.invoke("library-list");
   },

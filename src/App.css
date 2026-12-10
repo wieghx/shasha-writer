@@ -570,6 +570,20 @@ button:disabled {
   min-height: 4.5rem;
 }
 
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.model-row span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rail-block {
   display: flex;
   flex-direction: column;

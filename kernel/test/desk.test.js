@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -12,8 +13,11 @@ import { createBook, createChapter, listLibrary, openBook, readChapter, removeCh
 import { maskSecret } from "../src/mask.js";
 import { buildPrompt } from "../src/prompt.js";
 import { redact } from "../src/redact.js";
-import { listLocalModels, publicSettings, saveSettings } from "../src/settings.js";
+import { listGatewayModels, listLocalModels, probeGatewayModels, publicSettings, routeFor, saveSettings } from "../src/settings.js";
 import { writeTurn } from "../src/write.js";
+
+const require = createRequire(import.meta.url);
+const YAML = require("yaml");
 
 const SECRET = "sk-test-abcdefghijklmnopqrstuvwxyz123456";
 
@@ -62,9 +66,14 @@ test("saving one key keeps the other", async () => {
   try {
     await saveSettings(home, {
       deepseekKey: SECRET,
-      gatewayKey: gateway,
-      gatewayBaseURL: "https://gateway.example/v1",
-      gatewayModel: "demo-model",
+      gateways: [{
+        id: "demo",
+        protocol: "openai-completions",
+        baseURL: "https://gateway.example/v1",
+        model: "demo-model",
+        models: ["demo-model"],
+        key: gateway,
+      }],
     });
     await saveSettings(home, { deepseekKey: `${SECRET}zz` });
     const credentials = await readFile(path.join(home, ".credentials.yaml"), "utf8");
@@ -149,24 +158,260 @@ test("catalog providers keep the key out of the patch", async () => {
   }
 });
 
-test("gateway settings keep the key out of the patch", async () => {
+test("custom gateways keep each key out of the patch and accept four protocols", async () => {
   const home = await tempDir();
+  const other = "gw-test-abcdefghijklmnopqrstuvwxyz123456";
   try {
-    await saveSettings(home, {
+    const saved = await saveSettings(home, {
       active: "gateway",
-      gatewayBaseURL: "https://gateway.example/v1/",
-      gatewayModel: "demo-model",
-      gatewayKey: SECRET,
+      gatewayId: "demo",
+      gateways: [
+        {
+          id: "demo",
+          name: "案头",
+          protocol: "openai-completions",
+          baseURL: "https://gateway.example/v1/",
+          model: "org/demo-model",
+          models: [{ id: "org/demo-model", name: "Demo" }],
+          key: SECRET,
+        },
+        {
+          id: "claude-gw",
+          protocol: "anthropic-messages",
+          baseURL: "https://anthropic.example",
+          model: "claude-sonnet",
+          models: ["claude-sonnet"],
+          key: other,
+        },
+      ],
     });
-    const patch = await readFile(path.join(home, "shasha-gateway.patch.yml"), "utf8");
-    assert.match(patch, /https:\/\/gateway\.example\/v1/);
-    assert.match(patch, /SHASHA_GATEWAY_API_KEY/);
-    assert.match(patch, /demo-model/);
-    assert.equal(patch.includes(SECRET), false);
-    await assert.rejects(() => saveSettings(home, { gatewayBaseURL: "http://example.com/v1" }), /https/);
-    await assert.rejects(() => saveSettings(home, { gatewayBaseURL: "https://user:pw@example.com/v1" }), /密钥/);
+    assert.equal(saved.ready, true);
+    assert.equal(saved.gatewayId, "demo");
+    assert.equal(saved.gateways.length, 2);
+    assert.equal(saved.gateways[0].protocol, "openai-completions");
+    assert.equal(saved.gateways[1].protocol, "anthropic-messages");
+    assert.equal(JSON.stringify(saved).includes(SECRET), false);
+    assert.equal(JSON.stringify(saved).includes(other), false);
+    const settingsFile = await readFile(path.join(home, "shasha-settings.json"), "utf8");
+    assert.equal(settingsFile.includes(SECRET), false);
+    assert.equal(settingsFile.includes(other), false);
+    const patch = YAML.parse(await readFile(path.join(home, "shasha-gateway.patch.yml"), "utf8"));
+    const providers = patch[0].config.providers;
+    assert.equal(providers.demo.api, "openai-completions");
+    assert.equal(providers.demo.baseURL, "https://gateway.example/v1");
+    assert.equal(providers.demo.compat.maxTokensField, "max_tokens");
+    assert.equal(providers.demo.apiKeyEnv, "SHASHA_GW_DEMO");
+    assert.equal(providers.demo.models[0].id, "org/demo-model");
+    assert.equal(providers["claude-gw"].api, "anthropic-messages");
+    assert.equal(providers["claude-gw"].compat, undefined);
+    assert.equal(providers["claude-gw"].apiKeyEnv, "SHASHA_GW_CLAUDE_GW");
+    const credentials = await readFile(path.join(home, ".credentials.yaml"), "utf8");
+    assert.equal(credentials.includes(SECRET), true);
+    assert.equal(credentials.includes(other), true);
+    const routed = await routeFor(home, "gateway", { gatewayId: "claude-gw", model: "claude-sonnet" });
+    assert.equal(routed.ok, true);
+    assert.equal(routed.provider, "claude-gw");
+    assert.equal(routed.model, "claude-sonnet");
+    const missingModel = await routeFor(home, "gateway", { gatewayId: "demo", model: "not-kept" });
+    assert.equal(missingModel.ok, false);
+    assert.equal(missingModel.code, "bad-request");
+    const kept = await saveSettings(home, { deepseekModel: "deepseek-flash" });
+    assert.equal(kept.gateways.length, 2);
+    assert.equal(kept.active, "gateway");
+    const dropped = await saveSettings(home, {
+      active: "gateway",
+      gatewayId: "demo",
+      gateways: [{
+        id: "demo",
+        protocol: "openai-responses",
+        baseURL: "https://gateway.example/v1",
+        model: "org/demo-model",
+        models: ["org/demo-model"],
+      }],
+    });
+    assert.equal(dropped.gateways.length, 1);
+    assert.equal(dropped.gateways[0].protocol, "openai-responses");
+    const after = await readFile(path.join(home, ".credentials.yaml"), "utf8");
+    assert.equal(after.includes(SECRET), true);
+    assert.equal(after.includes(other), false);
+    const responses = YAML.parse(await readFile(path.join(home, "shasha-gateway.patch.yml"), "utf8"));
+    assert.equal(responses[0].config.providers.demo.compat, undefined);
+    await assert.rejects(() => saveSettings(home, {
+      gateways: [{
+        id: "demo",
+        protocol: "openai-completions",
+        baseURL: "http://example.com/v1",
+        model: "org/demo-model",
+        models: ["org/demo-model"],
+      }],
+    }), /https/);
+    await assert.rejects(() => saveSettings(home, {
+      gateways: [{
+        id: "demo",
+        protocol: "openai-completions",
+        baseURL: "https://user:pw@example.com/v1",
+        model: "org/demo-model",
+        models: ["org/demo-model"],
+      }],
+    }), /密钥/);
+    await assert.rejects(() => saveSettings(home, {
+      gateways: [{
+        id: "xiaomi",
+        protocol: "openai-completions",
+        baseURL: "https://gateway.example/v1",
+        model: "mimo",
+        models: ["mimo"],
+      }],
+    }), /目录/);
+    await assert.rejects(() => saveSettings(home, {
+      gateways: [
+        { id: "demo", protocol: "openai-completions", baseURL: "https://gateway.example/v1", model: "a", models: ["a"] },
+        { id: "demo", protocol: "openai-completions", baseURL: "https://gateway.example/v1", model: "b", models: ["b"] },
+      ],
+    }), /Provider ID/);
+    await assert.rejects(() => saveSettings(home, { active: "gateway", gateways: [], gatewayId: "" }), /自定义接口/);
   } finally {
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("an old single gateway becomes one custom provider", async () => {
+  const home = await tempDir();
+  try {
+    await mkdir(home, { recursive: true });
+    await writeFile(path.join(home, "shasha-settings.json"), `${JSON.stringify({
+      active: "gateway",
+      gatewayBaseURL: "https://gateway.example/v1",
+      gatewayModel: "demo-model",
+    }, null, 2)}\n`);
+    await putKey(home, "SHASHA_GATEWAY_API_KEY", SECRET);
+    const view = await publicSettings(home);
+    assert.equal(view.ready, true);
+    assert.equal(view.gateways.length, 1);
+    assert.equal(view.gateways[0].id, "shasha-gateway");
+    assert.equal(view.gateways[0].protocol, "openai-completions");
+    assert.equal(view.gateways[0].model, "demo-model");
+    assert.equal(view.gateways[0].key.configured, true);
+    assert.equal(JSON.stringify(view).includes(SECRET), false);
+    await saveSettings(home, { deepseekModel: "deepseek-flash" });
+    const stored = JSON.parse(await readFile(path.join(home, "shasha-settings.json"), "utf8"));
+    assert.equal(stored.gatewayBaseURL, undefined);
+    assert.equal(stored.gateways[0].id, "shasha-gateway");
+    const patch = YAML.parse(await readFile(path.join(home, "shasha-gateway.patch.yml"), "utf8"));
+    assert.equal(patch[0].config.providers["shasha-gateway"].apiKeyEnv, "SHASHA_GATEWAY_API_KEY");
+    const routed = await routeFor(home, "gateway");
+    assert.equal(routed.provider, "shasha-gateway");
+    assert.equal(routed.model, "demo-model");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("gateway model list follows the protocol and hides the key", async () => {
+  const seen = [];
+  const server = createServer((request, response) => {
+    seen.push({
+      url: request.url,
+      authorization: request.headers.authorization || "",
+      apiKey: request.headers["x-api-key"] || "",
+      google: request.headers["x-goog-api-key"] || "",
+    });
+    if (request.url === "/v1/models" && request.headers.authorization === "Bearer nope") {
+      response.statusCode = 401;
+      response.end("no");
+      return;
+    }
+    if (request.url === "/v1/models") {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ data: [{ id: "org/demo-model", name: "Demo" }] }));
+      return;
+    }
+    if (request.url?.startsWith("/v1/models?limit=")) {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ data: [{ id: "claude-sonnet", display_name: "Sonnet" }] }));
+      return;
+    }
+    if (request.url?.startsWith("/v1beta/models")) {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({
+        models: [
+          { name: "models/gemini-pro", displayName: "Gemini", supportedGenerationMethods: ["generateContent"] },
+          { name: "models/embed", supportedGenerationMethods: ["embedContent"] },
+        ],
+      }));
+      return;
+    }
+    response.statusCode = 404;
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  const key = "sk-probe-abcdefghijklmnopqrstuvwxyz123456";
+  try {
+    const listed = await listGatewayModels({
+      baseURL: `${base}/v1`,
+      protocol: "openai-completions",
+      key,
+    });
+    assert.equal(listed.ok, true);
+    assert.equal(listed.models[0].id, "org/demo-model");
+    assert.equal(JSON.stringify(listed).includes(key), false);
+    assert.equal(seen[0].authorization, `Bearer ${key}`);
+    const anthropic = await listGatewayModels({
+      baseURL: `${base}/v1`,
+      protocol: "anthropic-messages",
+      key,
+    });
+    assert.equal(anthropic.ok, true);
+    assert.equal(anthropic.models[0].name, "Sonnet");
+    assert.equal(seen[1].apiKey, key);
+    assert.equal(seen[1].authorization, "");
+    const gemini = await listGatewayModels({
+      baseURL: `${base}/v1beta`,
+      protocol: "google-generative-ai",
+      key,
+    });
+    assert.equal(gemini.ok, true);
+    assert.deepEqual(gemini.models.map((model) => model.id), ["gemini-pro"]);
+    assert.equal(seen[2].google, key);
+    const refused = await listGatewayModels({
+      baseURL: `${base}/v1`,
+      protocol: "openai-completions",
+      key: "nope",
+    });
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /密钥/);
+    assert.equal(JSON.stringify(refused).includes("nope"), false);
+    const remote = await listGatewayModels({ baseURL: "http://example.com/v1", protocol: "openai-completions" });
+    assert.equal(remote.ok, false);
+    assert.match(remote.message, /https/);
+    const home = await tempDir();
+    try {
+      await saveSettings(home, {
+        gateways: [{
+          id: "demo",
+          protocol: "openai-completions",
+          baseURL: `${base}/v1`,
+          model: "org/demo-model",
+          models: ["org/demo-model"],
+          key,
+        }],
+      });
+      const stored = await probeGatewayModels(home, {
+        baseURL: `${base}/v1`,
+        protocol: "openai-completions",
+        providerId: "demo",
+      });
+      assert.equal(stored.ok, true);
+      assert.equal(stored.models[0].id, "org/demo-model");
+      assert.equal(JSON.stringify(stored).includes(key), false);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 

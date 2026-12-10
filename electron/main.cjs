@@ -203,6 +203,19 @@ app.whenReady().then(() => {
     if (baseURL !== undefined && typeof baseURL !== "string") throw new Error("本地地址无法识别。");
     return kernelCall("local-models", { baseURL: baseURL || "" }, 15_000);
   });
+  ipcMain.handle("gateway-models", (_event, probe) => {
+    if (!probe || typeof probe !== "object") throw new Error("请求格式不对。");
+    if (probe.baseURL !== undefined && typeof probe.baseURL !== "string") throw new Error("网关地址无法识别。");
+    if (probe.protocol !== undefined && typeof probe.protocol !== "string") throw new Error("协议认不出。");
+    if (probe.key !== undefined && typeof probe.key !== "string") throw new Error("密钥格式不对。");
+    if (probe.providerId !== undefined && typeof probe.providerId !== "string") throw new Error("这家接口认不出。");
+    return kernelCall("gateway-models", {
+      baseURL: probe.baseURL || "",
+      protocol: probe.protocol || "",
+      key: probe.key || "",
+      providerId: probe.providerId || "",
+    }, 20_000);
+  });
   ipcMain.handle("library-list", () => kernelCall("library-list", undefined, 30_000));
   ipcMain.handle("library-open", (_event, target) => {
     const id = typeof target === "string" ? target : target?.id;

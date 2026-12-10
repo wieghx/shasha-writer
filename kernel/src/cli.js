@@ -3,7 +3,7 @@ import { doctor } from "./doctor.js";
 import { harnessHome } from "./home.js";
 import { createBook, createChapter, listLibrary, openBook, readChapter, removeChapter, saveBook } from "./library.js";
 import { redact } from "./redact.js";
-import { listLocalModels, publicSettings, saveSettings } from "./settings.js";
+import { listLocalModels, probeGatewayModels, publicSettings, saveSettings } from "./settings.js";
 import { writeTurn } from "./write.js";
 
 const command = process.argv[2] ?? "doctor";
@@ -38,6 +38,7 @@ async function dispatch(name, payload = {}) {
   if (name === "settings-get") return publicSettings(home);
   if (name === "settings-save") return saveSettings(home, payload);
   if (name === "local-models") return listLocalModels(payload.baseURL);
+  if (name === "gateway-models") return probeGatewayModels(home, payload);
   if (name === "library-list") return listLibrary(booksRoot());
   if (name === "library-open") return openBook(booksRoot(), payload.id, payload.chapterId);
   if (name === "library-create") return createBook(booksRoot(), payload);

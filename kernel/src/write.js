@@ -12,6 +12,8 @@ const MISSING = "还没有接上模型。打开设置，接上 DeepSeek、小米
  * @param {{
  *   kind?: string,
  *   route?: string,
+ *   gatewayId?: string,
+ *   model?: string,
  *   ask?: string,
  *   role?: string,
  *   outline?: string,
@@ -36,7 +38,10 @@ export async function writeTurn(home, input) {
   if (kind === "edit" && (typeof input.ask !== "string" || input.ask.trim() === "")) {
     return { ok: false, code: "bad-request", message: "先写一句要它怎么改。" };
   }
-  const route = await routeFor(home, input.route);
+  const route = await routeFor(home, input.route, {
+    gatewayId: typeof input.gatewayId === "string" ? input.gatewayId : "",
+    model: typeof input.model === "string" ? input.model : "",
+  });
   if (!route.ok) return { ok: false, code: route.code, message: route.message || MISSING };
 
   const textOf = (value) => (typeof value === "string" ? value : "");

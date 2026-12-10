@@ -1,7 +1,5 @@
 export type KeyView = { configured: boolean; masked: string };
 
-export type ModelRoute = "deepseek" | "catalog" | "gateway" | "local";
-
 export type CatalogModel = { id: string; name: string };
 
 export type CatalogProvider = { id: string; name: string; models: CatalogModel[] };
@@ -9,6 +7,35 @@ export type CatalogProvider = { id: string; name: string; models: CatalogModel[]
 export type LocalModelInfo = { id: string; name: string };
 
 export type LocalModels = { ok: boolean; models: LocalModelInfo[]; message: string };
+
+export type GatewayProtocol =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai";
+
+export type GatewayModel = { id: string; name: string };
+
+export type GatewayView = {
+  id: string;
+  name: string;
+  protocol: GatewayProtocol;
+  baseURL: string;
+  model: string;
+  models: GatewayModel[];
+  key: KeyView;
+};
+
+export type GatewayInput = {
+  id: string;
+  name?: string;
+  protocol: GatewayProtocol;
+  baseURL: string;
+  model: string;
+  models: GatewayModel[];
+  key?: string;
+  clearKey?: boolean;
+};
 
 export type PublicSettings = {
   active: "deepseek" | "catalog" | "gateway" | "local";
@@ -19,9 +46,8 @@ export type PublicSettings = {
   catalogKey: KeyView;
   catalogKeys: Record<string, KeyView>;
   catalog: CatalogProvider[];
-  gatewayBaseURL: string;
-  gatewayModel: string;
-  gatewayKey: KeyView;
+  gateways: GatewayView[];
+  gatewayId: string;
   localBaseURL: string;
   localModel: string;
   localKey: KeyView;
@@ -38,10 +64,8 @@ export type SettingsPatch = {
   catalogModel?: string;
   catalogKey?: string;
   clearCatalogKey?: boolean;
-  gatewayBaseURL?: string;
-  gatewayModel?: string;
-  gatewayKey?: string;
-  clearGatewayKey?: boolean;
+  gateways?: GatewayInput[];
+  gatewayId?: string;
   localBaseURL?: string;
   localModel?: string;
   localKey?: string;
@@ -82,17 +106,23 @@ export type ChapterText = {
 
 export type PolishStyle = "plain" | "tight" | "human";
 
+export type ModelRoute = "deepseek" | "catalog" | "gateway" | "local";
+
 export type ModelRole = {
   id: string;
   mention: string;
   brief: string;
   route: ModelRoute;
+  gatewayId?: string;
+  model?: string;
 };
 
 export type WriteRequest = {
   bookId: string;
   kind: "continue" | "polish" | "edit";
   route?: ModelRoute;
+  gatewayId?: string;
+  model?: string;
   ask?: string;
   role?: string;
   outline: string;
