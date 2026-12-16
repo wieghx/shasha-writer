@@ -49,7 +49,7 @@ func TestDeskSavesManuscriptWithoutTheCatalog(t *testing.T) {
 	}
 	d := newDesk(root, t.TempDir())
 	tt := ui.NewTester(d.view, 960, 720)
-	d.body.Set("第三章")
+	d.setManuscript("第三章")
 	if err := tt.Click("保存"); err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +92,8 @@ func TestDeskContinuesIntoTheManuscriptOnlyAfterAdopt(t *testing.T) {
 	if err := tt.Click("采用"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(d.body.Peek(), "潮来了。") {
-		t.Fatalf("body %q", d.body.Peek())
+	if !strings.Contains(d.body.Peek(), "潮来了。") || plain(d) != d.body.Peek() {
+		t.Fatalf("body %q editor %q", d.body.Peek(), plain(d))
 	}
 	if text, err := os.ReadFile(file); err != nil || strings.Contains(string(text), "潮来了") {
 		t.Fatalf("file changed before save %q err %v", text, err)
@@ -118,10 +118,7 @@ func TestDeskRewritesTheSelection(t *testing.T) {
 		return "岸", nil
 	}
 	tt := ui.NewTester(d.view, 960, 720)
-	if d.paper == nil {
-		t.Fatal("no paper")
-	}
-	d.paper.SetTextSelection(0, 2)
+	d.doc.SetSelection(0, 2)
 	if err := tt.Click("改这一段"); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +129,8 @@ func TestDeskRewritesTheSelection(t *testing.T) {
 	if err := tt.Click("采用"); err != nil {
 		t.Fatal(err)
 	}
-	if d.body.Peek() != "岸有灯。\n" {
-		t.Fatalf("body %q", d.body.Peek())
+	if d.body.Peek() != "岸有灯。\n" || plain(d) != d.body.Peek() {
+		t.Fatalf("body %q editor %q", d.body.Peek(), plain(d))
 	}
 	file := filepath.Join(root, bookID, "chapters", chapterID+".md")
 	if text, err := os.ReadFile(file); err != nil || strings.Contains(string(text), "岸") {
@@ -150,12 +147,12 @@ func TestDeskLeavesAChangedSelection(t *testing.T) {
 		return "岸", nil
 	}
 	tt := ui.NewTester(d.view, 960, 720)
-	d.paper.SetTextSelection(0, 2)
+	d.doc.SetSelection(0, 2)
 	if err := tt.Click("改这一段"); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, tt, d, func() bool { return d.proposal.Peek() == "岸" })
-	d.body.Set("别的。")
+	d.setManuscript("别的。")
 	if err := tt.Click("采用"); err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +182,7 @@ func TestDeskStopKeepsAPartial(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("did not start")
 	}
+	waitUntil(t, tt, d, func() bool { return d.draft.Peek() == "半截" })
 	if err := tt.Click("停下"); err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +262,38 @@ func TestDeskStoresTheProtocol(t *testing.T) {
 	}
 }
 
+func TestDeskSettingsLeavesRoom(t *testing.T) {
+	d := newDesk(writeFixture(t), t.TempDir())
+	tt := ui.NewTester(d.view, 960, 720)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("更多接口以后再接。") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	if err := tt.Click("外观"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("壁纸以后从这里选。") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	if err := tt.Click("语言"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("界面语言以后从这里换。") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	if err := tt.Click("模型"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Claude"); err != nil {
+		t.Fatal(err)
+	}
+	if d.protocol.Peek() != chat.ProtocolAnthropic {
+		t.Fatalf("protocol %q", d.protocol.Peek())
+	}
+}
+
 func TestDeskRefusesToContinueWithoutAKey(t *testing.T) {
 	d := newDesk(writeFixture(t), t.TempDir())
 	tt := ui.NewTester(d.view, 960, 720)
@@ -273,6 +303,10 @@ func TestDeskRefusesToContinueWithoutAKey(t *testing.T) {
 	if d.note.Peek() != "还没有接上模型。" {
 		t.Fatalf("note %q", d.note.Peek())
 	}
+}
+
+func plain(d *desk) string {
+	return ui.Untrack(func() string { return d.doc.Text().PlainText() })
 }
 
 func saveDemo(t *testing.T, home string) {

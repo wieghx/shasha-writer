@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/richtext"
 	"github.com/wieghx/shasha-writer/internal/chat"
 	"github.com/wieghx/shasha-writer/internal/library"
 	"github.com/wieghx/shasha-writer/internal/settings"
@@ -45,7 +47,11 @@ type desk struct {
 	protocol     *ui.Signal[string]
 	keyInput     *ui.Signal[string]
 	keyMasked    *ui.Signal[string]
-	paper        *ui.TextAreaElement
+	selected     *ui.Signal[string]
+	section      *ui.Signal[string]
+	doc          *richtext.Document
+	draft        *ui.Signal[string]
+	writing      *ui.Signal[bool]
 
 	running   bool
 	cancel    context.CancelFunc
@@ -72,6 +78,11 @@ func newDesk(root, home string) *desk {
 		protocol:     ui.NewSignal(chat.ProtocolCompletions),
 		keyInput:     ui.NewSignal(""),
 		keyMasked:    ui.NewSignal("还没有密钥。"),
+		selected:     ui.NewSignal(""),
+		section:      ui.NewSignal("模型"),
+		doc:          richtext.NewDocument(richtext.NewText("")),
+		draft:        ui.NewSignal(""),
+		writing:      ui.NewSignal(false),
 	}
 	if view, err := settings.Public(home); err != nil {
 		d.note.Set(err.Error())
@@ -142,7 +153,10 @@ func (d *desk) show(opened library.Opened) {
 		}
 	}
 	d.heading.Set(title + " · " + chapter)
-	d.body.Set(opened.Manuscript)
+	if d.selected != nil {
+		d.selected.Set(opened.ActiveChapterID)
+	}
+	d.setManuscript(opened.Manuscript)
 	d.proposal.Set("")
 	index, err := library.List(d.root)
 	books := []library.Book{}
@@ -154,15 +168,46 @@ func (d *desk) show(opened library.Opened) {
 }
 
 func (d *desk) saveCurrent() error {
-	if d.bookID == "" || d.chapterID == "" || d.body.Peek() == d.saved {
+	manuscript := d.manuscript()
+	if d.bookID == "" || d.chapterID == "" || manuscript == d.saved {
 		return nil
 	}
-	manuscript := d.body.Peek()
 	if err := library.Save(d.root, library.Fields{ID: d.bookID, ChapterID: d.chapterID, Manuscript: &manuscript}); err != nil {
 		return err
 	}
 	d.saved = manuscript
 	return nil
+}
+
+// setManuscript shows text in the editor and the body signal.
+// PlainText is what the chapter file stores. Markdown() would insert blank lines.
+func (d *desk) setManuscript(text string) {
+	if d.body.Peek() != text {
+		d.body.Set(text)
+	}
+	if d.doc == nil {
+		return
+	}
+	if d.plain() == text {
+		return
+	}
+	d.doc.SetText(richtext.NewText(text))
+}
+
+func (d *desk) plain() string {
+	if d.doc == nil {
+		return d.body.Peek()
+	}
+	return ui.Untrack(func() string { return d.doc.Text().PlainText() })
+}
+
+// manuscript is the editor's text, which is what gets saved.
+func (d *desk) manuscript() string {
+	text := d.plain()
+	if d.body.Peek() != text {
+		d.body.Set(text)
+	}
+	return text
 }
 
 func (d *desk) saveClick() {
@@ -224,6 +269,12 @@ func (d *desk) dropTurn() {
 	}
 	d.running = false
 	d.editing = false
+	if d.writing != nil {
+		d.writing.Set(false)
+	}
+	if d.draft != nil {
+		d.draft.Set("")
+	}
 }
 
 func (d *desk) continueDraft() { d.start(chat.KindContinue) }
@@ -243,7 +294,7 @@ func (d *desk) start(kind string) {
 		d.note.Set(err.Error())
 		return
 	}
-	body := d.body.Peek()
+	body := d.manuscript()
 	turn := chat.Turn{
 		Kind:       kind,
 		Outline:    d.outline,
@@ -255,7 +306,7 @@ func (d *desk) start(kind string) {
 	editStart, editEnd := 0, 0
 	editWas := ""
 	if kind == chat.KindEdit {
-		selection, start, end, ok := selected(d.paper, body)
+		selection, start, end, ok := d.selection(body)
 		if !ok {
 			d.note.Set("先在正文里选中要改的段落。")
 			return
@@ -280,12 +331,25 @@ func (d *desk) start(kind string) {
 	d.running = true
 	d.editing = editing
 	d.editStart, d.editEnd, d.editWas = editStart, editEnd, editWas
+	d.draft.Set("")
+	d.writing.Set(true)
 	d.proposal.Set("")
 	d.note.Set("在写。")
 	host := ui.Current()
 	go func() {
 		result, err := chat.Run(ctx, func(ctx context.Context, prompt string, image *chat.Image, report func(string)) (string, error) {
-			return d.generate(ctx, endpoint, prompt, image, report)
+			return d.generate(ctx, endpoint, prompt, image, func(text string) {
+				if report != nil {
+					report(text)
+				}
+				arrived := text
+				host.Post(func() {
+					if token != d.gen {
+						return
+					}
+					d.draft.Set(arrived)
+				})
+			})
 		}, turn, []string{endpoint.APIKey})
 		host.Post(func() {
 			if token != d.gen {
@@ -293,11 +357,14 @@ func (d *desk) start(kind string) {
 			}
 			d.running = false
 			d.cancel = nil
+			d.writing.Set(false)
 			if err != nil {
 				d.editing = false
+				d.draft.Set("")
 				d.note.Set(err.Error())
 				return
 			}
+			d.draft.Set(result.Text)
 			d.proposal.Set(result.Text)
 			if result.Stopped {
 				d.note.Set("停在半截。还没写进正文。")
@@ -308,11 +375,18 @@ func (d *desk) start(kind string) {
 	}()
 }
 
-func selected(paper *ui.TextAreaElement, body string) (string, int, int, bool) {
-	if paper == nil {
+func (d *desk) selection(body string) (string, int, int, bool) {
+	if d.doc == nil {
 		return "", 0, 0, false
 	}
-	start, end := paper.TextSelection()
+	span := ui.Untrack(func() [2]int {
+		anchor, caret := d.doc.Selection()
+		if anchor > caret {
+			return [2]int{caret, anchor}
+		}
+		return [2]int{anchor, caret}
+	})
+	start, end := span[0], span[1]
 	runes := []rune(body)
 	if start < 0 || end > len(runes) || start >= end {
 		return "", 0, 0, false
@@ -338,15 +412,15 @@ func (d *desk) adopt() {
 		d.note.Set("还没有新文字。")
 		return
 	}
-	body := d.body.Peek()
+	body := d.manuscript()
 	if d.editing {
 		runes := []rune(body)
 		if d.editStart < 0 || d.editEnd > len(runes) || d.editStart > d.editEnd || string(runes[d.editStart:d.editEnd]) != d.editWas {
 			d.note.Set("正文已经变了，这段没有换。")
 			return
 		}
-		d.body.Set(string(runes[:d.editStart]) + addition + string(runes[d.editEnd:]))
-		d.proposal.Set("")
+		d.setManuscript(string(runes[:d.editStart]) + addition + string(runes[d.editEnd:]))
+		d.clearProposal()
 		d.editing = false
 		d.note.Set("已放进正文。还没存盘。")
 		return
@@ -354,9 +428,15 @@ func (d *desk) adopt() {
 	if body != "" && !strings.HasSuffix(body, "\n") {
 		body += "\n"
 	}
-	d.body.Set(body + addition + "\n")
-	d.proposal.Set("")
+	d.setManuscript(body + addition + "\n")
+	d.clearProposal()
 	d.note.Set("已放进正文。还没存盘。")
+}
+
+func (d *desk) clearProposal() {
+	d.proposal.Set("")
+	d.draft.Set("")
+	d.writing.Set(false)
 }
 
 func (d *desk) saveSettings(clear bool) {
@@ -434,81 +514,224 @@ func formatCards(cards []library.Card) string {
 }
 
 var (
-	page   = s.Of(s.Width(s.Fill), s.Height(s.Fill))
-	column = s.Of(s.Width(280), s.Height(s.Fill), s.Padding(12), s.Gap(8))
-	sheet  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(8))
-	title  = s.Of(s.FontSize(18), s.FontWeight(s.Bold))
-	muted  = s.TextColor(s.Palette.TextMuted)
+	page   = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
+	column = s.Of(s.Width(232), s.NoShrink(true), s.Height(s.Fill), s.Padding(12, 0), s.Gap(8), s.Background(s.Palette.Surface))
+	sheet  = s.Of(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(16, 28, 12, 28), s.Gap(10))
+	title  = s.Of(s.FontSize(22), s.FontWeight(s.Semibold))
+	muted  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 )
 
+var settingSections = []string{"模型", "外观", "语言"}
+
+var proseMarkdown = &markdown.Options{
+	PreserveLineBreaks: true,
+	Theme: &markdown.Theme{
+		Font:       "Songti SC",
+		FontSize:   15,
+		LineHeight: 1.6,
+	},
+}
+
+func init() {
+	light, dark := ui.LightTheme(), ui.DarkTheme()
+	light.Background = s.Hex("#f7f3ea")
+	light.Surface = s.Hex("#efe6d6")
+	light.SurfaceHover = s.Hex("#e6dcc8")
+	light.SurfacePressed = s.Hex("#ddd2ba")
+	light.Border = s.Hex("#e0d5c3")
+	light.Text = s.Hex("#2a241c")
+	light.TextMuted = s.Hex("#8a7b68")
+	light.Accent = s.Hex("#8f3d2b")
+	light.AccentHover = s.Hex("#7a3324")
+	light.AccentPressed = s.Hex("#662a1e")
+	light.AccentText = s.Hex("#fffaf3")
+	light.Selection = s.RGBA(143, 61, 43, 0.22)
+	light.Focus = s.RGBA(143, 61, 43, 0.45)
+	dark.Background = s.Hex("#1c1916")
+	dark.Surface = s.Hex("#26211c")
+	dark.SurfaceHover = s.Hex("#322c25")
+	dark.SurfacePressed = s.Hex("#3c352c")
+	dark.Border = s.Hex("#3a332b")
+	dark.Text = s.Hex("#f4efe6")
+	dark.TextMuted = s.Hex("#b3a898")
+	dark.Accent = s.Hex("#e08a6d")
+	dark.AccentHover = s.Hex("#e8a08a")
+	dark.AccentPressed = s.Hex("#c56d52")
+	dark.AccentText = s.Hex("#1c1916")
+	dark.Selection = s.RGBA(224, 138, 109, 0.28)
+	dark.Focus = s.RGBA(224, 138, 109, 0.5)
+	paperLight, paperDark = light, dark
+}
+
+var paperLight, paperDark *ui.Theme
+
 func (d *desk) view() {
+	ui.Current().SetThemes(paperLight, paperDark)
+	d.followSelection()
 	ui.Row().Style(page).Children(func() {
 		ui.Column().Style(column).Children(func() {
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Text("书").Style(title)
+			ui.Row().Style(s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text("沙沙").Style(s.FontWeight(s.Semibold), s.Grow(1))
 				ui.Button("新书").OnClick(d.newBook)
 				ui.Button("设置").OnClick(func() {
 					d.showSettings.Update(func(open bool) bool { return !open })
 				})
 			})
-			ui.Show(d.showSettings, d.settingsForm, d.bookList)
+			d.bookList()
 		})
 		ui.Column().Style(sheet).Children(func() {
-			ui.Text(d.heading).Style(title)
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("保存").OnClick(d.saveClick)
-				ui.Button("新章").OnClick(d.newChapter)
-				ui.PrimaryButton("接着写").OnClick(d.continueDraft)
-			})
-			ui.Row().Style(s.Gap(8)).Children(func() {
-				ui.Button("改这一段").OnClick(d.rewriteSelection)
-				ui.Button("停下").OnClick(d.stop)
-				ui.Button("采用").OnClick(d.adopt)
-			})
-			d.paper = ui.TextArea(d.body).Placeholder("正文")
-			d.paper.Style(s.Width(s.Fill), s.Height(s.Fill))
-			ui.Text(d.proposal).Style(muted)
-			ui.Text(d.note).Style(muted)
+			ui.Show(d.showSettings, d.settingsPage, d.manuscriptPage)
 		})
 	})
+}
+
+func (d *desk) manuscriptPage() {
+	ui.Text(d.heading).Style(title)
+	ui.Toolbar(func() {
+		ui.Button("保存").OnClick(d.saveClick)
+		ui.Button("新章").OnClick(d.newChapter)
+		ui.Spacer()
+		ui.Button("改这一段").OnClick(d.rewriteSelection)
+		ui.Button("停下").OnClick(d.stop)
+		ui.Button("采用").OnClick(d.adopt)
+		ui.PrimaryButton("接着写").OnClick(d.continueDraft)
+	}).Label("改稿").Style(s.Width(s.Fill))
+	richtext.EditorBase(d.doc, richtext.EditorOptions{
+		Label:       "正文",
+		Placeholder: "从这里写",
+		Font:        "Songti SC",
+		FontSize:    17,
+		LineHeight:  1.75,
+		// Typed marks are not stored. The chapter file stays plain text.
+		NoMarkdown: true,
+		OnChange: func() {
+			text := d.plain()
+			if d.body.Peek() != text {
+				d.body.Set(text)
+			}
+		},
+	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+	d.proposalCard()
+	ui.Text(d.note).Style(muted)
+}
+
+func (d *desk) proposalCard() {
+	ui.Show(func() bool {
+		return strings.TrimSpace(d.draft.Get()) != "" || strings.TrimSpace(d.proposal.Get()) != ""
+	}, func() {
+		ui.Column().Style(s.Padding(10, 12), s.Gap(4), s.Radius(8), s.Background(s.Palette.Surface), s.MaxHeight(200)).Children(func() {
+			ui.Text("对照").Style(muted)
+			ui.ScrollView().Style(s.MaxHeight(160), s.MinHeight(0)).Children(func() {
+				markdown.Stream(d.draft, func() bool { return !d.writing.Get() }, proseMarkdown)
+			})
+		})
+	})
+}
+
+func (d *desk) followSelection() {
+	ui.Watch(d.selected.Get, func(id, prev string) {
+		if id == "" || id == prev || id == d.chapterID {
+			return
+		}
+		if d.hasChapter(id) {
+			d.openChapter(id)
+			return
+		}
+		if id != d.bookID {
+			d.open(id)
+		}
+	})
+}
+
+func (d *desk) hasChapter(id string) bool {
+	current := d.books.Peek()
+	if current == nil {
+		return false
+	}
+	for _, chapter := range current.chapters {
+		if chapter.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *desk) bookList() {
-	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-		ui.Show(func() bool {
-			current := d.books.Get()
-			return current == nil || len(current.books) == 0
-		}, func() {
-			ui.Text("还没有书。").Style(muted)
+	ui.Show(func() bool {
+		current := d.books.Get()
+		return current == nil || len(current.books) == 0
+	}, func() {
+		ui.Text("还没有书。").Style(s.Of(muted, s.Padding(0, 12)))
+	})
+	ui.Sidebar(d.selected, func() {
+		ui.SidebarSection("书", nil, func() {
+			ui.For(func() []library.Book {
+				current := d.books.Get()
+				if current == nil {
+					return nil
+				}
+				return current.books
+			}, func(book library.Book) string { return book.ID }, func(book library.Book) {
+				ui.SidebarItem(book.ID, nil, book.Title)
+			})
 		})
-		ui.For(func() []library.Book {
-			current := d.books.Get()
-			if current == nil {
-				return nil
+		ui.SidebarSection("章节", nil, func() {
+			ui.For(func() []library.ChapterInfo {
+				current := d.books.Get()
+				if current == nil {
+					return nil
+				}
+				return current.chapters
+			}, func(chapter library.ChapterInfo) string { return chapter.ID }, func(chapter library.ChapterInfo) {
+				ui.SidebarItem(chapter.ID, nil, chapter.Title)
+			})
+		})
+	}).Style(s.Grow(1), s.MinHeight(0)).Label("书目")
+}
+
+func (d *desk) settingsPage() {
+	ui.Text("设置").Style(title)
+	ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Gap(20), s.Align(s.Stretch)).Children(func() {
+		ui.Column().Style(s.Width(132), s.NoShrink(true), s.Gap(4)).Children(func() {
+			for _, name := range settingSections {
+				d.sectionButton(name)
 			}
-			return current.books
-		}, func(book library.Book) string { return book.ID }, func(book library.Book) {
-			id := book.ID
-			ui.Button(book.Title).Style(s.Width(s.Fill)).OnClick(func() { d.open(id) })
 		})
-		ui.Text("章节").Style(muted)
-		ui.For(func() []library.ChapterInfo {
-			current := d.books.Get()
-			if current == nil {
-				return nil
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(8)).Children(func() {
+			for _, name := range settingSections {
+				d.sectionBody(name)
 			}
-			return current.chapters
-		}, func(chapter library.ChapterInfo) string { return chapter.ID }, func(chapter library.ChapterInfo) {
-			id := chapter.ID
-			ui.Button(chapter.Title).Style(s.Width(s.Fill)).OnClick(func() { d.openChapter(id) })
 		})
+	})
+	ui.Text(d.note).Style(muted)
+}
+
+func (d *desk) sectionButton(name string) {
+	ui.Show(func() bool { return d.section.Get() == name }, func() {
+		ui.PrimaryButton(name).Style(s.Width(s.Fill)).OnClick(func() { d.section.Set(name) })
+	}, func() {
+		ui.Button(name).Style(s.Width(s.Fill)).OnClick(func() { d.section.Set(name) })
 	})
 }
 
-func (d *desk) settingsForm() {
-	ui.Text("模型").Style(title)
+func (d *desk) sectionBody(name string) {
+	ui.Show(func() bool { return d.section.Get() == name }, func() {
+		switch name {
+		case "模型":
+			d.modelSettings()
+		case "外观":
+			d.lookSettings()
+		case "语言":
+			d.languageSettings()
+		}
+	})
+}
+
+func (d *desk) modelSettings() {
+	ui.Text("模型").Style(s.FontWeight(s.Semibold))
 	ui.Text(func() string { return "协议 " + protocolLabel(d.protocol.Get()) }).Style(muted)
-	ui.Row().Style(s.Gap(4)).Children(func() {
+	ui.Text("更多接口以后再接。").Style(muted)
+	ui.Row().Style(s.Gap(6)).Children(func() {
 		for _, item := range protocolChoices {
 			id := item.id
 			ui.Button(item.label).OnClick(func() { d.protocol.Set(id) })
@@ -518,8 +741,20 @@ func (d *desk) settingsForm() {
 	ui.TextInput(d.modelName).Placeholder("模型").Label("模型").Style(s.Width(s.Fill))
 	ui.Text(d.keyMasked).Style(muted)
 	ui.TextInput(d.keyInput).Placeholder("贴上新密钥").Label("密钥").Style(s.Width(s.Fill))
-	ui.Button("记下").OnClick(func() { d.saveSettings(false) })
-	ui.Button("清除密钥").OnClick(func() { d.saveSettings(true) })
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		ui.Button("记下").OnClick(func() { d.saveSettings(false) })
+		ui.Button("清除密钥").OnClick(func() { d.saveSettings(true) })
+	})
+}
+
+func (d *desk) lookSettings() {
+	ui.Text("外观").Style(s.FontWeight(s.Semibold))
+	ui.Text("壁纸以后从这里选。").Style(muted)
+}
+
+func (d *desk) languageSettings() {
+	ui.Text("语言").Style(s.FontWeight(s.Semibold))
+	ui.Text("界面语言以后从这里换。").Style(muted)
 }
 
 func main() {
