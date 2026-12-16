@@ -8,9 +8,12 @@ import {
   countZi,
   loadDraft,
   readPlace,
+  replaceSpan,
+  selectSpan,
   writePlace,
   type InkMark,
   type SheetHandle,
+  type TalkPreview,
 } from "./editor";
 import {
   anyDirty,
@@ -28,7 +31,9 @@ import { RailEdge } from "./RailEdge";
 import { RAIL_KEY, parseRails, railColumn, type RailLayout } from "./rails";
 import { SettingsScreen, type SettingsPage } from "./Settings";
 import { Talk, type TalkTurn } from "./Talk";
+import type { TalkImage } from "./image";
 import { resolveMention } from "./mentions";
+import { locatePassage, roleSeesImages, type TalkAnchor } from "./anchors";
 import { applyEdit, castBrief, displayRedact, excerpt } from "./text";
 import type {
   BookSummary,
@@ -39,6 +44,7 @@ import type {
   OpenBook,
   PublicSettings,
   SettingsPatch,
+  WriteRequest,
 } from "./types";
 
 type Mode = "text" | "live";
@@ -127,6 +133,11 @@ export default function App() {
   const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [turns, setTurns] = useState<TalkTurn[]>([]);
   const [talkDraft, setTalkDraft] = useState("");
+  const [talkImage, setTalkImage] = useState<TalkImage | null>(null);
+  const [talkRoleId, setTalkRoleId] = useState("");
+  const [follow, setFollow] = useState<{ ask: string; answer: string } | null>(null);
+  const [preview, setPreview] = useState<TalkPreview>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const [talking, setTalking] = useState(false);
   const [fault, setFault] = useState("");
   const [kernelFault, setKernelFault] = useState("");
@@ -149,6 +160,18 @@ export default function App() {
   const commitTimer = useRef(0);
   const saveTail = useRef(Promise.resolve());
   const talkingRef = useRef(false);
+  const turnsRef = useRef(turns);
+  const liveTurn = useRef("");
+  const writeToken = useRef(0);
+  const pendingReveal = useRef<TalkAnchor | null>(null);
+  const pendingPreview = useRef<string | null>(null);
+  const placeAnswerRef = useRef<(id: string) => void>(() => {});
+  const deskActions = useRef({
+    accept: () => {},
+    cancel: () => {},
+    previewing: false,
+  });
+  turnsRef.current = turns;
 
   function captureSheet() {
     const view = sheetRef.current?.view;
@@ -223,7 +246,9 @@ export default function App() {
 
   function showBook(opened: OpenBook) {
     const settled = settledBook(opened);
-    const sameBook = draftRef.current.id !== "" && draftRef.current.id === settled.book.id;
+    const previousId = draftRef.current.id;
+    const previousChapter = draftRef.current.chapterId;
+    const sameBook = previousId !== "" && previousId === settled.book.id;
     window.clearTimeout(commitTimer.current);
     rememberBook(settled);
     const chapter = settled.chapters.find((item) => item.id === settled.activeChapterId);
@@ -241,9 +266,34 @@ export default function App() {
     setMark(null);
     locusRef.current = { zi: 0, selected: false };
     setScope({ selected: false, zi: 0 });
+    if (pendingReveal.current && pendingReveal.current.chapterId !== settled.activeChapterId) {
+      pendingReveal.current = null;
+    }
+    const waiting = pendingPreview.current
+      ? turnsRef.current.find((item) => item.id === pendingPreview.current)
+      : undefined;
+    if (waiting && (waiting.anchor?.chapterId !== settled.activeChapterId || waiting.anchor.bookId !== settled.book.id)) {
+      pendingPreview.current = null;
+    }
+    if (!sameBook || previousChapter !== settled.activeChapterId) {
+      setPreview(null);
+      setPreviewId(null);
+    }
     if (!sameBook) {
-      setTurns([]);
+      pendingReveal.current = null;
+      pendingPreview.current = null;
+      setTurns((list) => {
+        for (const turn of list) {
+          if (turn.image?.preview) URL.revokeObjectURL(turn.image.preview);
+        }
+        return [];
+      });
       setTalkDraft("");
+      setTalkImage((current) => {
+        if (current?.preview) URL.revokeObjectURL(current.preview);
+        return null;
+      });
+      setFollow(null);
     }
   }
 
@@ -283,11 +333,58 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    return window.shasha?.onWriteDelta?.((text) => {
+      const id = liveTurn.current;
+      if (!id || !text) return;
+      setTurns((list) => list.map((item) => (item.id === id && item.pending ? { ...item, text } : item)));
+    });
+  }, []);
+
+  useEffect(() => {
+    const view = sheetRef.current?.view;
+    if (!view) return;
+    const anchor = pendingReveal.current;
+    if (anchor && anchor.chapterId === draftRef.current.chapterId && anchor.bookId === draftRef.current.id) {
+      pendingReveal.current = null;
+      const passage = locatePassage(view.state.doc.toString(), anchor);
+      selectSpan(view, passage?.from ?? anchor.from, passage?.to ?? anchor.to);
+    }
+    const id = pendingPreview.current;
+    if (!id) return;
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn?.anchor || turn.anchor.chapterId !== draftRef.current.chapterId) return;
+    pendingPreview.current = null;
+    placeAnswerRef.current(id);
+  }, [pin, chapterId, mode]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (screen !== "desk") return;
       if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
         event.preventDefault();
         setFocusPage((value) => !value);
+        return;
+      }
+      const actions = deskActions.current;
+      if (!actions.previewing) return;
+      if (event.target instanceof HTMLTextAreaElement) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        actions.cancel();
+        return;
+      }
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.isComposing &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        actions.accept();
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -389,101 +486,377 @@ export default function App() {
     }
   }
 
-  async function sendTalk() {
-    const shell = window.shasha;
-    const ask = talkDraft.trim();
-    if (!shell || !book || !ask || talkingRef.current) return;
-    const hit = resolveMention(ask, settings?.roles ?? []);
-    captureSheet();
-    const current = draftRef.current.manuscript;
-    const range = rangeRef.current;
-    const selected = current.slice(range[0], range[1]);
-    const compact = selected.trim().replace(/\s+/g, " ");
-    const quote = compact ? (compact.length > 48 ? `${compact.slice(0, 48)}…` : compact) : undefined;
-    setTurns((list) => [...list, { id: freshId(), from: "user", text: ask, quote }]);
-    setTalkDraft("");
-    if (!hit.ok) {
-      setTurns((list) => [
-        ...list,
-        { id: freshId(), from: "model", text: hit.message, error: true, settingsPage: "roles" },
-      ]);
-      return;
+  function versionText(turn: TalkTurn): string {
+    if (turn.versions && turn.versions.length > 0) {
+      const index = Math.max(0, Math.min(turn.version ?? turn.versions.length - 1, turn.versions.length - 1));
+      return turn.versions[index] ?? turn.text;
     }
+    return turn.text;
+  }
+
+  function sheetDocument(): string {
+    return sheetRef.current?.view?.state.doc.toString() ?? draftRef.current.manuscript;
+  }
+
+  async function finishWrite(modelId: string, request: WriteRequest, earlier: string[]) {
+    const shell = window.shasha;
+    if (!shell) return;
+    const token = writeToken.current + 1;
+    writeToken.current = token;
+    liveTurn.current = modelId;
     talkingRef.current = true;
     setTalking(true);
     try {
       await flush();
-      const slice = excerpt(current, range[0], range[1]);
-      const result = await shell.write({
-        bookId: book.id,
-        kind: "edit",
-        route: hit.role.route,
-        gatewayId: hit.role.gatewayId,
-        model: hit.role.model,
-        ask,
-        role: hit.role.brief,
-        outline: draftRef.current.outline,
-        beat: draftRef.current.beat,
-        characters: castBrief(draftRef.current.characters, castOn),
-        ...slice,
-      });
-      if (!result.ok) {
-        setTurns((list) => [
-          ...list,
-          {
-            id: freshId(),
-            from: "model",
-            text: displayRedact(result.message || "模型没有写完。"),
-            error: true,
-            settingsPage: result.code === "missing-key" ? hit.role.route : "roles",
-          },
-        ]);
-        return;
-      }
-      setTurns((list) => [
-        ...list,
-        {
-          id: freshId(),
-          from: "model",
-          text: result.text,
-          edit: {
-            from: range[0],
-            to: range[1],
-            snapshot: selected,
-            kind: selected.trim() ? "polish" : "continue",
-          },
-        },
-      ]);
+      const result = await shell.write(request);
+      if (writeToken.current !== token) return;
+      setTurns((list) =>
+        list.map((item) => {
+          if (item.id !== modelId) return item;
+          if (!result.ok) {
+            if (result.code === "cancelled") {
+              if (earlier.length > 0) {
+                const version = earlier.length - 1;
+                return {
+                  ...item,
+                  pending: false,
+                  text: earlier[version] ?? "",
+                  versions: earlier,
+                  version,
+                  note: "已停下。",
+                  stopped: false,
+                  error: false,
+                };
+              }
+              return { ...item, pending: false, text: "", note: "已停下。", stopped: false, error: false };
+            }
+            const message = displayRedact(result.message || "模型没有写完。");
+            if (earlier.length > 0) {
+              const version = earlier.length - 1;
+              return {
+                ...item,
+                pending: false,
+                text: earlier[version] ?? "",
+                versions: earlier,
+                version,
+                note: message,
+                stopped: false,
+                error: false,
+              };
+            }
+            return {
+              ...item,
+              pending: false,
+              text: message,
+              error: true,
+              stopped: false,
+              note: "",
+              settingsPage: result.code === "missing-key" && request.route ? request.route : "roles",
+            };
+          }
+          const versions = [...earlier, result.text];
+          return {
+            ...item,
+            pending: false,
+            text: result.text,
+            stopped: Boolean(result.stopped),
+            error: false,
+            note: "",
+            lost: false,
+            versions,
+            version: versions.length - 1,
+            request,
+          };
+        }),
+      );
     } catch (error) {
-      setTurns((list) => [...list, { id: freshId(), from: "model", text: failureText(error), error: true }]);
+      if (writeToken.current !== token) return;
+      setTurns((list) =>
+        list.map((item) =>
+          item.id === modelId
+            ? { ...item, pending: false, text: failureText(error), error: true, stopped: false }
+            : item,
+        ),
+      );
     } finally {
-      talkingRef.current = false;
-      setTalking(false);
+      if (writeToken.current === token) {
+        liveTurn.current = "";
+        talkingRef.current = false;
+        setTalking(false);
+      }
     }
   }
 
-  function applyTurn(id: string) {
-    const turn = turns.find((item) => item.id === id);
-    if (!turn?.edit || talkingRef.current) return;
+  async function sendTalk() {
+    const shell = window.shasha;
+    const ask = talkDraft.trim();
+    if (!shell || !book || !ask || talkingRef.current) return;
+    const roles = settings?.roles ?? [];
+    const hit = resolveMention(ask, roles, talkRoleId);
+    if (hit.ok && talkImage && settings && !roleSeesImages(hit.role, settings)) return;
     captureSheet();
-    const current = draftRef.current.manuscript;
-    if (current.slice(turn.edit.from, turn.edit.to) !== turn.edit.snapshot) {
-      setTurns((list) =>
-        list.map((item) => (item.id === id ? { ...item, note: "正文已经变了，重新生成一次。" } : item)),
-      );
+    const current = sheetDocument();
+    const range = rangeRef.current;
+    const selected = current.slice(Math.max(0, range[0]), Math.max(range[0], range[1]));
+    const compact = selected.trim().replace(/\s+/g, " ");
+    const quote = compact ? (compact.length > 48 ? `${compact.slice(0, 48)}…` : compact) : undefined;
+    const chapter = draftRef.current.chapterTitle;
+    const userId = freshId();
+    const heldImage = talkImage;
+    const anchor: TalkAnchor = {
+      bookId: book.id,
+      chapterId: draftRef.current.chapterId,
+      chapterTitle: chapter,
+      from: range[0],
+      to: range[1],
+      snapshot: selected,
+    };
+    setTurns((list) => [
+      ...list,
+      {
+        id: userId,
+        from: "user",
+        text: ask,
+        quote: hit.ok ? quote : undefined,
+        chapterTitle: chapter,
+        image: hit.ok ? heldImage ?? undefined : undefined,
+        anchor: hit.ok ? anchor : undefined,
+      },
+    ]);
+    setTalkDraft("");
+    if (!hit.ok) {
+      setTurns((list) => [
+        ...list,
+        { id: freshId(), from: "model", text: hit.message, error: true, settingsPage: "roles", replyTo: userId },
+      ]);
       return;
     }
-    const edited = applyEdit(current, turn.edit.from, turn.edit.to, turn.edit.kind, turn.text);
-    draftRef.current.manuscript = edited.text;
+    setTalkRoleId(hit.role.id);
+    setTalkImage(null);
+    const prior = follow;
+    setFollow(null);
+    const request: WriteRequest = {
+      bookId: book.id,
+      kind: "edit",
+      route: hit.role.route,
+      gatewayId: hit.role.gatewayId,
+      model: hit.role.model,
+      ask,
+      role: hit.role.brief,
+      outline: draftRef.current.outline,
+      beat: draftRef.current.beat,
+      characters: castBrief(draftRef.current.characters, castOn),
+      ...excerpt(current, range[0], range[1]),
+      ...(prior ? { priorAsk: prior.ask, priorAnswer: prior.answer } : {}),
+      ...(heldImage ? { image: { mimeType: heldImage.mimeType, data: heldImage.data } } : {}),
+    };
+    const modelId = freshId();
+    setTurns((list) => [
+      ...list,
+      { id: modelId, from: "model", text: "", pending: true, replyTo: userId, anchor, request },
+    ]);
+    await finishWrite(modelId, request, []);
+  }
+
+  function stopTalk() {
+    void window.shasha?.writeCancel?.();
+  }
+
+  function placeAnswer(id: string) {
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn?.anchor) return;
+    if (turn.anchor.bookId !== draftRef.current.id || turn.anchor.chapterId !== draftRef.current.chapterId) {
+      pendingPreview.current = id;
+      return;
+    }
+    const passage = locatePassage(sheetDocument(), turn.anchor);
+    if (!passage) {
+      setTurns((list) => list.map((item) => (item.id === id ? { ...item, lost: true, note: "" } : item)));
+      setPreview(null);
+      setPreviewId(null);
+      return;
+    }
+    setTurns((list) => list.map((item) => (item.id === id ? { ...item, lost: false } : item)));
+    setPreview({ from: passage.from, to: passage.to, text: versionText(turn), kind: passage.kind });
+    setPreviewId(id);
+  }
+
+  function applyTurn(id: string) {
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn?.anchor || talkingRef.current || !versionText(turn).trim()) return;
+    if (turn.anchor.bookId !== draftRef.current.id) return;
+    if (turn.anchor.chapterId !== draftRef.current.chapterId) {
+      pendingPreview.current = id;
+      void openChapter(turn.anchor.chapterId);
+      return;
+    }
+    placeAnswer(id);
+  }
+
+  function acceptPreview() {
+    if (!deskActions.current.previewing) return;
+    deskActions.current.previewing = false;
+    if (!preview || !previewId) return;
+    const turn = turnsRef.current.find((item) => item.id === previewId);
+    const view = sheetRef.current?.view;
+    if (!turn || !view) return;
+    const raw = versionText(turn);
+    if (!raw.trim()) return;
+    const current = view.state.doc.toString();
+    let from: number;
+    let to: number;
+    let kind: "polish" | "continue";
+    if (turn.anchor && !turn.lost) {
+      const passage = locatePassage(current, turn.anchor);
+      if (!passage) {
+        setTurns((list) => list.map((item) => (item.id === previewId ? { ...item, lost: true } : item)));
+        setPreview(null);
+        setPreviewId(null);
+        return;
+      }
+      from = passage.from;
+      to = passage.to;
+      kind = passage.kind;
+    } else {
+      const at = Math.max(0, Math.min(preview.to, current.length));
+      from = at;
+      to = at;
+      kind = "continue";
+    }
+    const edited = applyEdit(current, from, to, kind, raw);
+    const inserted = edited.text.slice(edited.range[0], edited.range[1]);
+    // 先改编辑器里的这一段，再把同一份正文交给 React。撤销只记这一步。
+    replaceSpan(view, kind === "polish" ? from : to, to, inserted);
+    const next = view.state.doc.toString();
+    draftRef.current.manuscript = next;
     dirtyRef.current.manuscript = true;
-    rangeRef.current = edited.range;
-    setManuscript(edited.text);
-    setZi(countZi(edited.text));
-    setPin((value) => value + 1);
+    rangeRef.current = [edited.range[0], Math.min(edited.range[1], next.length)];
+    setManuscript(next);
+    setZi(countZi(next));
     markId.current += 1;
-    setMark({ id: markId.current, from: edited.range[0], to: edited.range[1] });
-    setTurns((list) => list.map((item) => (item.id === id ? { ...item, edit: undefined, note: "" } : item)));
+    setMark({ id: markId.current, from: edited.range[0], to: Math.min(edited.range[1], next.length) });
+    setPreview(null);
+    setPreviewId(null);
+    const accepted = previewId;
+    setTurns((list) => list.map((item) => (item.id === accepted ? { ...item, note: "已换上。", lost: false } : item)));
     scheduleCommit();
+  }
+
+  function cancelPreview() {
+    if (!deskActions.current.previewing) return;
+    deskActions.current.previewing = false;
+    setPreview(null);
+    setPreviewId(null);
+  }
+
+  async function quoteTurn(id: string) {
+    const list = turnsRef.current;
+    const turn = list.find((item) => item.id === id);
+    const anchor = turn?.anchor ?? list.find((item) => item.replyTo === id)?.anchor;
+    if (!anchor || anchor.bookId !== draftRef.current.id) return;
+    if (anchor.chapterId !== draftRef.current.chapterId) {
+      if (talkingRef.current) return;
+      pendingReveal.current = anchor;
+      await openChapter(anchor.chapterId);
+      return;
+    }
+    const view = sheetRef.current?.view;
+    if (!view) return;
+    const passage = locatePassage(view.state.doc.toString(), anchor);
+    selectSpan(view, passage?.from ?? anchor.from, passage?.to ?? anchor.to);
+  }
+
+  async function copyTurn(id: string) {
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn) return;
+    const text = versionText(turn);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setTurns((list) => list.map((item) => (item.id === id ? { ...item, note: "已复制。" } : item)));
+    } catch {
+      setTurns((list) => list.map((item) => (item.id === id ? { ...item, note: "复制没有成功。" } : item)));
+    }
+  }
+
+  async function retryTurn(id: string) {
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn?.request || talkingRef.current) return;
+    if (previewId === id) {
+      setPreview(null);
+      setPreviewId(null);
+    }
+    const earlier = [...(turn.versions ?? (turn.text ? [turn.text] : []))];
+    const request: WriteRequest = {
+      ...turn.request,
+      outline: draftRef.current.outline,
+      beat: draftRef.current.beat,
+      characters: castBrief(draftRef.current.characters, castOn),
+    };
+    setTurns((list) =>
+      list.map((item) =>
+        item.id === id
+          ? { ...item, pending: true, text: "", stopped: false, lost: false, note: "", error: false, request }
+          : item,
+      ),
+    );
+    await finishWrite(id, request, earlier);
+  }
+
+  function editResend(id: string) {
+    if (talkingRef.current) return;
+    const list = turnsRef.current;
+    const user = list.find((item) => item.id === id && item.from === "user");
+    if (!user) return;
+    const reply = list.find((item) => item.replyTo === id);
+    setTalkDraft(user.text);
+    setTalkImage((current) => {
+      if (current && current.preview !== user.image?.preview) URL.revokeObjectURL(current.preview);
+      return user.image ?? null;
+    });
+    if (reply && previewId === reply.id) {
+      setPreview(null);
+      setPreviewId(null);
+    }
+    setFollow((current) => {
+      if (!current || !reply) return current;
+      if (current.ask === user.text && current.answer === versionText(reply)) return null;
+      return current;
+    });
+    setTurns((items) => items.filter((item) => item.id !== id && item.replyTo !== id));
+  }
+
+  function followTurn(turnId: string | null) {
+    if (!turnId) {
+      setFollow(null);
+      return;
+    }
+    const model = turnsRef.current.find((item) => item.id === turnId);
+    if (!model) return;
+    const user = turnsRef.current.find((item) => item.id === model.replyTo);
+    const answer = versionText(model);
+    if (!answer.trim()) return;
+    setFollow({ ask: user?.text ?? "", answer });
+  }
+
+  function showVersion(id: string, index: number) {
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn?.versions) return;
+    const version = Math.max(0, Math.min(index, turn.versions.length - 1));
+    const text = turn.versions[version] ?? turn.text;
+    setTurns((list) => list.map((item) => (item.id === id ? { ...item, version, text } : item)));
+    if (previewId === id) setPreview((current) => (current ? { ...current, text } : current));
+  }
+
+  function insertHere(id: string) {
+    const turn = turnsRef.current.find((item) => item.id === id);
+    if (!turn) return;
+    const text = versionText(turn);
+    if (!text.trim()) return;
+    const view = sheetRef.current?.view;
+    const at = view?.state.selection.main.head ?? rangeRef.current[1];
+    setPreview({ from: at, to: at, text, kind: "continue" });
+    setPreviewId(id);
   }
 
   function editTitle(value: string) {
@@ -587,6 +960,10 @@ export default function App() {
 
   const banner = fault || kernelFault;
   const writing = talking;
+  const seeing = settings ? resolveMention(talkDraft, settings.roles, talkRoleId) : null;
+  const canSee = !settings || !seeing?.ok || roleSeesImages(seeing.role, settings);
+  placeAnswerRef.current = placeAnswer;
+  deskActions.current = { accept: acceptPreview, cancel: cancelPreview, previewing: preview !== null };
 
   return (
     <div className="desk" data-focus={focusPage ? "page" : "desk"}>
@@ -725,6 +1102,7 @@ export default function App() {
                 pin={pin}
                 mark={mark}
                 centered={focusPage}
+                preview={preview}
               />
             ) : null}
             {book && mode === "text" ? (
@@ -738,6 +1116,7 @@ export default function App() {
                 pin={pin}
                 mark={mark}
                 centered={focusPage}
+                preview={preview}
               />
             ) : null}
           </div>
@@ -746,10 +1125,28 @@ export default function App() {
             busy={writing}
             turns={turns}
             draft={talkDraft}
+            image={talkImage}
+            roleId={talkRoleId}
+            canSee={canSee}
+            follow={follow}
+            previewId={previewId}
             selectedZi={scope.selected ? scope.zi : 0}
+            chapterTitle={chapterTitle}
             onDraft={setTalkDraft}
+            onImage={setTalkImage}
+            onRole={setTalkRoleId}
+            onFollow={followTurn}
             onSend={() => void sendTalk()}
+            onStop={stopTalk}
             onApply={applyTurn}
+            onAccept={acceptPreview}
+            onCancelPreview={cancelPreview}
+            onCopy={(id) => void copyTurn(id)}
+            onRetry={(id) => void retryTurn(id)}
+            onEdit={editResend}
+            onQuote={(id) => void quoteTurn(id)}
+            onInsertHere={insertHere}
+            onVersion={showVersion}
             onOpenSettings={(next) => openSettings(next)}
             open={rails.assistOpen}
             onToggle={() => toggleRail("assist")}

@@ -24,19 +24,25 @@ function editPrompt(input) {
   const task = selection
     ? "用户选中了一段正文。按你的角色和用户的话改它。只输出用来替换选段的文字。"
     : "用户没有选中文字。按你的角色和用户的话，写出要放在光标处的正文。只输出这段正文。";
+  const seen = input.hasImage ? "用户附了一张参考图。只根据它写文字，不要输出图片。" : "";
   const outline = capStart(input.outline ?? "", NOTE) || "（还没有总纲）";
   const beat = capStart(input.beat ?? "", NOTE) || "（还没有章纲）";
   const characters = capStart(input.characters ?? "", NOTE) || "（还没有人物）";
   const before = capEnd(input.before ?? "", BEFORE) || "（没有）";
   const after = capStart(input.after ?? "", AFTER) || "（没有）";
-  return [
+  const priorAsk = capStart(input.priorAsk ?? "", 1000);
+  const priorAnswer = capStart(input.priorAnswer ?? "", 4000);
+  const lines = [
     `你的角色：${brief}`,
     task,
     "不要标题，不要解释，不要用引号把整段包起来。",
-    "",
-    "用户说：",
-    ask,
-    "",
+  ];
+  if (seen) lines.push(seen);
+  lines.push("", "用户说：", ask, "");
+  if (priorAsk || priorAnswer) {
+    lines.push("上一轮用户说：", priorAsk || "（没有）", "", "上一轮你写的：", priorAnswer || "（没有）", "", "这一轮接着那一稿改。", "");
+  }
+  lines.push(
     "总纲：",
     outline,
     "",
@@ -54,7 +60,8 @@ function editPrompt(input) {
     "",
     "插入点后：",
     after,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 function capStart(text, max) {
@@ -76,6 +83,9 @@ function capStart(text, max) {
  *   before?: string,
  *   selection?: string,
  *   after?: string,
+ *   priorAsk?: string,
+ *   priorAnswer?: string,
+ *   hasImage?: boolean,
  * }} input
  */
 export function buildPrompt(input) {

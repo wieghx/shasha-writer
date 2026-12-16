@@ -61,12 +61,14 @@ export function roleChoices(settings: PublicSettings): RoleChoice[] {
 export type MentionHit = { ok: true; role: ModelRole } | { ok: false; message: string };
 
 /** The first @称呼 in the message picks a role. One role can be used without @. */
-export function resolveMention(text: string, roles: readonly ModelRole[]): MentionHit {
+export function resolveMention(text: string, roles: readonly ModelRole[], preferredId = ""): MentionHit {
   if (roles.length === 0) {
     return { ok: false, message: "先在设置里给模型起一个称呼，比如 @编辑。" };
   }
   const found = text.match(/@([^\s@]{1,16})/);
   if (!found) {
+    const preferred = roles.find((role) => role.id === preferredId);
+    if (preferred) return { ok: true, role: preferred };
     if (roles.length === 1) return { ok: true, role: roles[0] };
     return { ok: false, message: `点名一个角色：${roles.map((role) => `@${role.mention}`).join("、")}` };
   }

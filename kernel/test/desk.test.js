@@ -12,6 +12,7 @@ import { LOCAL_PLACEHOLDER } from "../src/local.js";
 import { createBook, createChapter, listLibrary, openBook, readChapter, removeChapter, saveBook } from "../src/library.js";
 import { maskSecret } from "../src/mask.js";
 import { buildPrompt } from "../src/prompt.js";
+import { modelSeesImages, visionName } from "../src/vision.js";
 import { redact } from "../src/redact.js";
 import { listGatewayModels, listLocalModels, probeGatewayModels, publicSettings, routeFor, saveSettings } from "../src/settings.js";
 import { writeTurn } from "../src/write.js";
@@ -111,6 +112,7 @@ test("catalog providers keep the key out of the patch", async () => {
     assert.ok(qwen);
     assert.ok(moonshot);
     assert.ok(xiaomi.models.some((model) => model.id === "mimo-v2.6-pro"));
+    assert.equal(typeof xiaomi.models[0].seesImages, "boolean");
     assert.ok(qwen.models.some((model) => model.id.includes("qwen")));
     const saved = await saveSettings(home, {
       active: "catalog",
@@ -735,6 +737,43 @@ test("prompt carries the book context", () => {
   assert.match(edited, /替换选段/);
   const inserted = buildPrompt({ kind: "edit", ask: "写下一句", selection: "" });
   assert.match(inserted, /光标处/);
+  assert.equal(edited.includes("上一轮"), false);
+  assert.equal(edited.includes("参考图"), false);
+  const continued = buildPrompt({
+    kind: "edit",
+    ask: "再冷一点",
+    selection: "她没有回头。",
+    priorAsk: "改短一点",
+    priorAnswer: "她走了。",
+    hasImage: true,
+  });
+  assert.match(continued, /用户附了一张参考图/);
+  assert.match(continued, /不要输出图片/);
+  assert.match(continued, /上一轮用户说/);
+  assert.match(continued, /改短一点/);
+  assert.match(continued, /她走了/);
+  assert.match(continued, /这一轮接着那一稿改/);
+});
+
+test("a reference image the model cannot read stops before the network", async () => {
+  const home = await tempDir();
+  try {
+    const bad = await writeTurn(home, {
+      kind: "edit",
+      novelDir: home,
+      ask: "看这张",
+      selection: "一句",
+      image: { mimeType: "image/svg+xml", data: "PHN2Zy8+" },
+    });
+    assert.equal(bad.ok, false);
+    assert.match(bad.message, /读不了/);
+    assert.equal(await modelSeesImages("deepseek-official", "deepseek-flash"), true);
+    assert.equal(await modelSeesImages("deepseek-official", "deepseek-v4-pro"), false);
+    assert.equal(visionName("llava:7b"), true);
+    assert.equal(visionName("qwen2.5:7b"), false);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("errors lose stored secrets", async () => {

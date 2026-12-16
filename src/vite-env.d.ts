@@ -38,6 +38,8 @@ interface ShashaShell {
   chapterRemove(bookId: string, chapterId: string): Promise<OpenBook>;
   chapterRead(bookId: string, chapterId: string): Promise<ChapterText>;
   write(body: WriteRequest): Promise<WriteResult>;
+  writeCancel?(): Promise<unknown>;
+  onWriteDelta?(callback: (text: string) => void): () => void;
   appearanceSet?(
     theme: "paper" | "lamp" | "ink",
     preference?: "paper" | "lamp" | "ink" | "system",

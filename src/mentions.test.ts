@@ -59,6 +59,15 @@ test("custom models show up as their own choices", () => {
   assert.ok(labels.includes("DeepSeek V4 Pro"));
 });
 
+test("a pinned role is used when the line has no mention", () => {
+  const hit = resolveMention("把这段收短", [editor, local], local.id);
+  assert.equal(hit.ok, true);
+  if (hit.ok) assert.equal(hit.role.id, local.id);
+  const named = resolveMention("@编辑 收短", [editor, local], local.id);
+  assert.equal(named.ok, true);
+  if (named.ok) assert.equal(named.role.id, editor.id);
+});
+
 test("the composer query is the unfinished mention", () => {
   assert.equal(mentionQuery("请 @编"), "编");
   assert.equal(mentionQuery("@编辑 改短"), null);

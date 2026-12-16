@@ -66,6 +66,10 @@ function startKernel() {
       }
       const waiter = kernelWaiters.get(message.id);
       if (!waiter) continue;
+      if (message.event === "delta") {
+        if (typeof message.text === "string") waiter.onDelta?.(message.text);
+        continue;
+      }
       clearTimeout(waiter.timer);
       kernelWaiters.delete(message.id);
       if (message.ok) waiter.resolve(message.result);
@@ -85,7 +89,7 @@ function kernelAlive() {
   return kernel !== null && kernel.child.exitCode === null && !kernel.child.killed;
 }
 
-function kernelCall(command, payload, timeoutMs) {
+function kernelCall(command, payload, timeoutMs, onDelta) {
   const current = kernelAlive() ? kernel : startKernel();
   const id = (kernelSeq += 1);
   return new Promise((resolve, reject) => {
@@ -95,7 +99,7 @@ function kernelCall(command, payload, timeoutMs) {
       waiter?.reject(new Error("内核超时"));
       failKernel(new Error("内核超时"));
     }, timeoutMs);
-    kernelWaiters.set(id, { resolve, reject, timer });
+    kernelWaiters.set(id, { resolve, reject, timer, onDelta });
     current.child.stdin.write(`${JSON.stringify({ id, command, payload: payload ?? {} })}\n`);
   });
 }
@@ -243,12 +247,15 @@ app.whenReady().then(() => {
     if (typeof bookId !== "string" || typeof chapterId !== "string") throw new Error("没有这一章");
     return kernelCall("chapter-read", { id: bookId, chapterId }, 30_000);
   });
-  ipcMain.handle("write", (_event, body) => {
+  ipcMain.handle("write", (event, body) => {
     if (!body || (body.kind !== "continue" && body.kind !== "polish" && body.kind !== "edit")) {
       throw new Error("不知道要续写还是润色。");
     }
-    return kernelCall("write", { ...body, novelDir: novelDir(body.bookId) }, 200_000);
+    return kernelCall("write", { ...body, novelDir: novelDir(body.bookId) }, 200_000, (text) => {
+      if (!event.sender.isDestroyed()) event.sender.send("write-delta", text);
+    });
   });
+  ipcMain.handle("write-cancel", () => kernelCall("cancel", {}, 10_000));
   ipcMain.handle("open-external", (_event, url) => {
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
       return Promise.reject(new Error("只打开网页链接"));

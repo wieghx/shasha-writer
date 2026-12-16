@@ -67,7 +67,11 @@ async function loadCatalog() {
       if (model.id.length > 200 || /[\r\n]/.test(model.id)) continue;
       if (!providerUrl && !fixedHttps(model.baseUrl)) continue;
       seen.add(model.id);
-      models.push({ id: model.id, name: typeof model.name === "string" && model.name.trim() ? model.name : model.id });
+      models.push({
+        id: model.id,
+        name: typeof model.name === "string" && model.name.trim() ? model.name : model.id,
+        seesImages: Array.isArray(model.input) && model.input.includes("image"),
+      });
     }
     if (models.length === 0) continue;
     items.push({

@@ -43,6 +43,14 @@ contextBridge.exposeInMainWorld("shasha", {
   write(body) {
     return ipcRenderer.invoke("write", body);
   },
+  writeCancel() {
+    return ipcRenderer.invoke("write-cancel");
+  },
+  onWriteDelta(callback) {
+    const listener = (_event, text) => callback(text);
+    ipcRenderer.on("write-delta", listener);
+    return () => ipcRenderer.removeListener("write-delta", listener);
+  },
   appearanceSet(theme, preference) {
     return ipcRenderer.invoke("appearance-set", { theme, preference });
   },

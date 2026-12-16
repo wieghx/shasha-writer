@@ -7,6 +7,7 @@ import {
   keymap,
   placeholder as placeholderExt,
   ViewPlugin,
+  WidgetType,
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
@@ -110,7 +111,70 @@ const paragraphIndent = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-const sharedDesk: Extension[] = [inkField];
+export type TalkPreview = { from: number; to: number; text: string; kind: "polish" | "continue" } | null;
+
+const setTalkPreview = StateEffect.define<TalkPreview>();
+
+class PreviewWidget extends WidgetType {
+  constructor(readonly text: string) {
+    super();
+  }
+
+  eq(other: PreviewWidget) {
+    return other.text === this.text;
+  }
+
+  toDOM() {
+    const node = document.createElement("span");
+    node.className = "talk-preview";
+    node.textContent = this.text;
+    return node;
+  }
+
+  ignoreEvent() {
+    return true;
+  }
+}
+
+const talkPreviewField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setTalkPreview)) continue;
+      const preview = effect.value;
+      if (!preview?.text) return Decoration.none;
+      const length = tr.state.doc.length;
+      const from = Math.max(0, Math.min(preview.from, length));
+      const to = Math.max(from, Math.min(preview.to, length));
+      const marks = [];
+      if (preview.kind === "polish" && from < to) {
+        marks.push(Decoration.mark({ class: "cm-talk-old" }).range(from, to));
+      }
+      marks.push(Decoration.widget({ widget: new PreviewWidget(preview.text), side: 1 }).range(to));
+      return Decoration.set(marks, true);
+    }
+    return deco;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+export function applyPreview(view: EditorView, preview: TalkPreview) {
+  if (!preview?.text) {
+    view.dispatch({ effects: setTalkPreview.of(null) });
+    return;
+  }
+  const to = Math.max(0, Math.min(preview.to, view.state.doc.length));
+  view.dispatch({
+    effects: setTalkPreview.of(preview),
+    selection: EditorSelection.cursor(to),
+    scrollIntoView: true,
+  });
+}
+
+const sharedDesk: Extension[] = [inkField, talkPreviewField];
 
 let typewriterFrame = 0;
 
@@ -144,6 +208,29 @@ export function reveal(view: EditorView, pos: number) {
     effects: EditorView.scrollIntoView(at, { y: "center" }),
   });
   view.focus();
+}
+
+export function selectSpan(view: EditorView, from: number, to: number) {
+  const length = view.state.doc.length;
+  const start = Math.max(0, Math.min(from, length));
+  const end = Math.max(start, Math.min(to, length));
+  view.dispatch({
+    selection: EditorSelection.single(start, end),
+    scrollIntoView: true,
+  });
+  view.focus();
+}
+
+/** One history step. The caller then publishes the same document string. */
+export function replaceSpan(view: EditorView, from: number, to: number, insert: string) {
+  const length = view.state.doc.length;
+  const start = Math.max(0, Math.min(from, length));
+  const end = Math.max(start, Math.min(to, length));
+  view.dispatch({
+    changes: { from: start, to: end, insert },
+    selection: EditorSelection.single(start, start + insert.length),
+    scrollIntoView: true,
+  });
 }
 
 export function loadDraft(): string {
@@ -189,8 +276,9 @@ export const LiveSheet = forwardRef<
     pin: number;
     mark: InkMark | null;
     centered: boolean;
+    preview: TalkPreview;
   }
->(function LiveSheet({ value, onChange, onSelect, initialRange, pin, mark, centered }, ref) {
+>(function LiveSheet({ value, onChange, onSelect, initialRange, pin, mark, centered, preview }, ref) {
   const field = useRef<LiveMarkdownHandle>(null);
   const seenMark = useRef(0);
   const center = useRef(new Compartment());
@@ -211,6 +299,12 @@ export const LiveSheet = forwardRef<
     if (!view) return;
     view.dispatch({ effects: center.current.reconfigure(centered ? typewriter : []) });
   }, [centered]);
+
+  useEffect(() => {
+    const view = field.current?.view;
+    if (!view) return;
+    applyPreview(view, preview);
+  }, [preview]);
 
   useEffect(() => {
     // pin 只在插入结果或换书时增加。打字时不能跟着光标重选。
@@ -267,8 +361,9 @@ export const SourceSheet = forwardRef<
     pin: number;
     mark: InkMark | null;
     centered: boolean;
+    preview: TalkPreview;
   }
->(function SourceSheet({ value, onChange, onSelect, initialRange, pin, mark, centered }, ref) {
+>(function SourceSheet({ value, onChange, onSelect, initialRange, pin, mark, centered, preview }, ref) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const center = useRef(new Compartment());
@@ -341,6 +436,12 @@ export const SourceSheet = forwardRef<
     if (!view) return;
     view.dispatch({ effects: center.current.reconfigure(centered ? typewriter : []) });
   }, [centered]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    applyPreview(view, preview);
+  }, [preview]);
 
   useEffect(() => {
     const view = viewRef.current;

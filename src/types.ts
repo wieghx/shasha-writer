@@ -1,6 +1,6 @@
 export type KeyView = { configured: boolean; masked: string };
 
-export type CatalogModel = { id: string; name: string };
+export type CatalogModel = { id: string; name: string; seesImages?: boolean };
 
 export type CatalogProvider = { id: string; name: string; models: CatalogModel[] };
 
@@ -135,10 +135,13 @@ export type WriteRequest = {
   before: string;
   selection: string;
   after: string;
+  priorAsk?: string;
+  priorAnswer?: string;
+  image?: { mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif"; data: string };
 };
 
 export type WriteResult =
-  | { ok: true; text: string }
+  | { ok: true; text: string; stopped?: boolean }
   | { ok: false; code?: string; message?: string };
 
 export type KernelReport = { ok: boolean; pin?: string; error?: string };

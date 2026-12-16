@@ -554,6 +554,79 @@ button:disabled {
   background: var(--fill-soft);
 }
 
+.talk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--fill-soft);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.talk-chip .link {
+  padding: 0;
+}
+
+.talk-thumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+}
+
+.talk-thumb img,
+.bubble .talk-thumb-img {
+  display: block;
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.talk-warn {
+  flex: 1 0 100%;
+  margin: 0;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.talk-actions,
+.talk-versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.talk-actions .primary,
+.talk-actions .link,
+.talk-versions .link,
+.bubble .talk-actions .link,
+.bubble .talk-actions .primary,
+.bubble .talk-versions .link {
+  margin-top: 0;
+}
+
+.cm-talk-old {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.talk-preview {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: 2px;
+}
+
 .role-card {
   display: flex;
   flex-direction: column;
