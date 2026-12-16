@@ -26,18 +26,6 @@ func TestOpenAICompatibleRejectsABadURL(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesResponsesInsteadOfSendingCompletions(t *testing.T) {
-	_, err := Open(context.Background(), Endpoint{
-		Protocol: ProtocolResponses,
-		BaseURL:  "https://api.example.com/v1",
-		Model:    "demo",
-		APIKey:   "sk-test",
-	})
-	if err == nil || err.Error() != "这条协议认出来了，这一轮还不能发。" {
-		t.Fatalf("err %v", err)
-	}
-}
-
 func TestOpenAllowsLocalHTTP(t *testing.T) {
 	chatModel, err := Open(context.Background(), Endpoint{
 		BaseURL: "http://127.0.0.1:11434/v1/",

@@ -117,7 +117,7 @@ func cleanError(err error, secrets []string) error {
 	return errors.New(message)
 }
 
-// Generate streams one completion. Other protocols return notSent and do not call the model.
+// Generate streams one answer in the endpoint's protocol.
 func Generate(ctx context.Context, endpoint Endpoint, prompt string, image *Image, report func(string)) (string, error) {
 	chatModel, err := Open(ctx, endpoint)
 	if err != nil {

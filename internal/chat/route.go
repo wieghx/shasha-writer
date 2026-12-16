@@ -10,16 +10,13 @@ import (
 const (
 	// ProtocolCompletions is OpenAI Chat Completions.
 	ProtocolCompletions = "openai-completions"
-	// ProtocolResponses is OpenAI Responses. It is recognized and not sent yet.
+	// ProtocolResponses is OpenAI Responses.
 	ProtocolResponses = "openai-responses"
-	// ProtocolAnthropic is Anthropic Messages. It is recognized and not sent yet.
+	// ProtocolAnthropic is Anthropic Messages.
 	ProtocolAnthropic = "anthropic-messages"
-	// ProtocolGemini is Gemini generateContent. It is recognized and not sent yet.
+	// ProtocolGemini is Gemini generateContent.
 	ProtocolGemini = "google-generative-ai"
 )
-
-// notSent is the note for a protocol this round does not call.
-const notSent = "这条协议认出来了，这一轮还不能发。"
 
 var modelID = regexp.MustCompile(`^[A-Za-z0-9_.\-:/]{1,128}$`)
 

@@ -27,10 +27,16 @@ type Image struct {
 // Official DeepSeek Flash can. Other official DeepSeek models cannot.
 // Any other name uses the loose check.
 func SeesImages(provider, modelName string) bool {
-	if provider == "deepseek-official" {
+	switch provider {
+	case "deepseek-official":
 		return modelName == "deepseek-flash"
+	case "catalog-vision":
+		return true
+	case "catalog-blind":
+		return false
+	default:
+		return visionName.MatchString(modelName)
 	}
-	return visionName.MatchString(modelName)
 }
 
 // TakeImage checks one picture. A nil image is no image.

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -302,6 +304,222 @@ func TestDeskRefusesToContinueWithoutAKey(t *testing.T) {
 	}
 	if d.note.Peek() != "还没有接上模型。" {
 		t.Fatalf("note %q", d.note.Peek())
+	}
+}
+
+func TestDeskUsesARoleInTheRewrite(t *testing.T) {
+	root := writeFixture(t)
+	home := t.TempDir()
+	saveDemo(t, home)
+	d := newDesk(root, home)
+	var prompt, model string
+	d.generate = func(_ context.Context, endpoint chat.Endpoint, text string, _ *chat.Image, _ func(string)) (string, error) {
+		prompt, model = text, endpoint.Model
+		return "岸", nil
+	}
+	tt := ui.NewTester(d.view, 960, 720)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("角色"); err != nil {
+		t.Fatal(err)
+	}
+	d.mention.Set("林夏")
+	d.brief.Set("海边的人")
+	d.roleModel.Set("gpt-4o")
+	if err := tt.Click("加上"); err != nil {
+		t.Fatal(err)
+	}
+	if d.note.Peek() != "角色记下了。" {
+		t.Fatalf("note %q", d.note.Peek())
+	}
+	if err := tt.Click("模型"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("记下"); err != nil {
+		t.Fatal(err)
+	}
+	text := mustRead(t, filepath.Join(home, "shasha-settings.json"))
+	if !strings.Contains(text, "林夏") || strings.Contains(text, "sk-test") {
+		t.Fatalf("settings %s", text)
+	}
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	d.ask.Set("请 @林夏 写轻一点")
+	d.doc.SetSelection(0, 2)
+	if err := tt.Click("改这一段"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, d, func() bool { return d.proposal.Peek() == "岸" })
+	if model != "gpt-4o" || !strings.Contains(prompt, "海边的人") || !strings.Contains(prompt, "写轻一点") || strings.Contains(prompt, "@林夏") {
+		t.Fatalf("model %s prompt %s", model, prompt)
+	}
+}
+
+func TestDeskSendsThePictureWhenTheModelCanSee(t *testing.T) {
+	root := writeFixture(t)
+	home := t.TempDir()
+	if _, err := settings.Save(home, settings.Patch{
+		BaseURL: str("https://api.example.com/v1"),
+		Model:   str("gpt-4o"),
+		Key:     str("sk-test-abcdefghijklmnopqrstuvwxyz123456"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d := newDesk(root, home)
+	var prompt string
+	var image *chat.Image
+	d.generate = func(_ context.Context, _ chat.Endpoint, text string, got *chat.Image, _ func(string)) (string, error) {
+		prompt, image = text, got
+		return "岸", nil
+	}
+	d.picture = &chat.Image{MIMEType: "image/png", Data: "aGk="}
+	tt := ui.NewTester(d.view, 960, 720)
+	d.doc.SetSelection(0, 2)
+	if err := tt.Click("改这一段"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, d, func() bool { return d.proposal.Peek() == "岸" })
+	if image == nil || image.MIMEType != "image/png" || image.Data != "aGk=" || !strings.Contains(prompt, "用户附了一张参考图") {
+		t.Fatalf("image %+v prompt %s", image, prompt)
+	}
+}
+
+func TestDeskRefusesAPictureTheModelCannotSee(t *testing.T) {
+	root := writeFixture(t)
+	home := t.TempDir()
+	saveDemo(t, home)
+	d := newDesk(root, home)
+	called := make(chan struct{}, 1)
+	d.generate = func(context.Context, chat.Endpoint, string, *chat.Image, func(string)) (string, error) {
+		called <- struct{}{}
+		return "岸", nil
+	}
+	d.picture = &chat.Image{MIMEType: "image/png", Data: "aGk="}
+	tt := ui.NewTester(d.view, 960, 720)
+	d.doc.SetSelection(0, 2)
+	if err := tt.Click("改这一段"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, d, func() bool { return d.note.Peek() == "这个角色不能读图。" })
+	select {
+	case <-called:
+		t.Fatal("generate ran")
+	default:
+	}
+}
+
+func TestDeskSavesOutlineWithoutTheCatalog(t *testing.T) {
+	root := writeFixture(t)
+	indexPath := filepath.Join(root, "index.json")
+	metaPath := filepath.Join(root, bookID, "book.json")
+	before, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaBefore, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDesk(root, t.TempDir())
+	tt := ui.NewTester(d.view, 960, 720)
+	if err := tt.Click("大纲"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("还没有人物。") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	d.outlineText.Set("灯在岸上。")
+	d.beatText.Set("先写潮。")
+	if err := tt.Click("存大纲"); err != nil {
+		t.Fatal(err)
+	}
+	if d.note.Peek() != "大纲记下了。" {
+		t.Fatalf("note %q", d.note.Peek())
+	}
+	outline, err := os.ReadFile(filepath.Join(root, bookID, "outline.md"))
+	if err != nil || string(outline) != "灯在岸上。" {
+		t.Fatalf("outline %q err %v", outline, err)
+	}
+	beat, err := os.ReadFile(filepath.Join(root, bookID, "chapters", chapterID+".beat.md"))
+	if err != nil || string(beat) != "先写潮。" {
+		t.Fatalf("beat %q err %v", beat, err)
+	}
+	chapter, err := os.ReadFile(filepath.Join(root, bookID, "chapters", chapterID+".md"))
+	if err != nil || string(chapter) != "海边有灯。\n" {
+		t.Fatalf("chapter %q err %v", chapter, err)
+	}
+	after, err := os.ReadFile(indexPath)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("catalog changed")
+	}
+	metaAfter, err := os.ReadFile(metaPath)
+	if err != nil || string(metaAfter) != string(metaBefore) {
+		t.Fatal("book.json changed")
+	}
+}
+
+func TestDeskFillsTheFormFromTheCatalog(t *testing.T) {
+	home := t.TempDir()
+	d := newDesk(writeFixture(t), home)
+	tt := ui.NewTester(d.view, 960, 720)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("目录"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("DeepSeek"); err != nil {
+		t.Fatal(err)
+	}
+	if d.baseURL.Peek() != "https://api.deepseek.com/v1" || d.modelName.Peek() != "deepseek-chat" || d.protocol.Peek() != chat.ProtocolCompletions {
+		t.Fatalf("base %s model %s protocol %s", d.baseURL.Peek(), d.modelName.Peek(), d.protocol.Peek())
+	}
+	if err := tt.Click("火山方舟"); err != nil {
+		t.Fatal(err)
+	}
+	if d.baseURL.Peek() != "https://ark.cn-beijing.volces.com/api/v3" || d.modelName.Peek() != "deepseek-chat" {
+		t.Fatalf("base %s model %s", d.baseURL.Peek(), d.modelName.Peek())
+	}
+	if d.catalogNote.Peek() != "这家的模型 ID 要自己填。" {
+		t.Fatalf("note %q", d.catalogNote.Peek())
+	}
+	if _, err := os.Stat(filepath.Join(home, "shasha-settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("catalog saved err %v", err)
+	}
+}
+
+func TestDeskListsLocalModelsWithoutSaving(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"qwen2.5"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	home := t.TempDir()
+	saveDemo(t, home)
+	d := newDesk(writeFixture(t), home)
+	d.baseURL.Set(server.URL + "/v1")
+	tt := ui.NewTester(d.view, 960, 720)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("读取本机模型"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, d, func() bool { return d.localNote.Peek() == "读到模型了。" })
+	if err := tt.Click("qwen2.5"); err != nil {
+		t.Fatal(err)
+	}
+	if d.modelName.Peek() != "qwen2.5" {
+		t.Fatalf("model %q", d.modelName.Peek())
+	}
+	if strings.Contains(mustRead(t, filepath.Join(home, "shasha-settings.json")), "qwen2.5") {
+		t.Fatal("listing a model saved it")
 	}
 }
 

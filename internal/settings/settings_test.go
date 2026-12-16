@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wieghx/shasha-writer/internal/chat"
 )
 
 const secret = "sk-test-abcdefghijklmnopqrstuvwxyz123456"
@@ -109,6 +111,77 @@ func TestClearKey(t *testing.T) {
 	}
 	if strings.Contains(mustRead(t, filepath.Join(home, ".credentials.yaml")), secret) {
 		t.Fatal("cleared key is still on disk")
+	}
+}
+
+func TestRolesStayWhenTheModelChanges(t *testing.T) {
+	home := t.TempDir()
+	roles := []chat.Role{{Mention: "林夏", Brief: "海边的人", Model: "gpt-4o"}}
+	saved, err := Save(home, Patch{
+		Key: str(secret), Model: str("demo"), BaseURL: str("https://api.example.com/v1"), Roles: &roles,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Roles) != 1 || saved.Roles[0].Mention != "林夏" || saved.Roles[0].Brief != "海边的人" || saved.Roles[0].Model != "gpt-4o" || saved.Roles[0].ID == "" {
+		t.Fatalf("roles %+v", saved.Roles)
+	}
+	text := mustRead(t, filepath.Join(home, "shasha-settings.json"))
+	if strings.Contains(text, secret) || !strings.Contains(text, "林夏") {
+		t.Fatalf("settings %s", text)
+	}
+	again, err := Save(home, Patch{Model: str("other")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Roles) != 1 || again.Roles[0].Mention != "林夏" || again.Model != "other" {
+		t.Fatalf("again %+v", again)
+	}
+	if !strings.Contains(mustRead(t, filepath.Join(home, ".credentials.yaml")), secret) {
+		t.Fatal("saving roles dropped the key")
+	}
+}
+
+func TestOldSettingsWithoutRolesStillLoad(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "shasha-settings.json"), []byte("{\"baseURL\":\"https://api.example.com/v1\",\"model\":\"demo\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".credentials.yaml"), []byte("version: 1\nrefs:\n    MODEL_API_KEY: "+secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	view, err := Public(home)
+	if err != nil || !view.Ready || len(view.Roles) != 0 || view.Model != "demo" {
+		t.Fatalf("view %+v err %v", view, err)
+	}
+}
+
+func TestRoleMentionRules(t *testing.T) {
+	home := t.TempDir()
+	cases := []struct {
+		mention string
+		want    string
+	}{
+		{mention: "林 夏", want: "称呼用文字或数字，不要空格。"},
+		{mention: "  ", want: "给角色起一个称呼。"},
+	}
+	for _, item := range cases {
+		roles := []chat.Role{{Mention: item.mention}}
+		_, err := Save(home, Patch{Roles: &roles})
+		if err == nil || err.Error() != item.want {
+			t.Fatalf("mention %q err %v", item.mention, err)
+		}
+	}
+	dup := []chat.Role{{Mention: "林夏"}, {Mention: "林夏"}}
+	if _, err := Save(home, Patch{Roles: &dup}); err == nil || err.Error() != "两个角色不要用同一个称呼。" {
+		t.Fatalf("dup %v", err)
+	}
+	many := make([]chat.Role, 9)
+	for i := range many {
+		many[i].Mention = string(rune('a' + i))
+	}
+	if _, err := Save(home, Patch{Roles: &many}); err == nil || err.Error() != "角色最多八个。" {
+		t.Fatalf("many %v", err)
 	}
 }
 

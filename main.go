@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"os"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -23,6 +24,15 @@ type shelf struct {
 	chapters []library.ChapterInfo
 }
 
+// roleBox and modelBox keep slices in a signal. A slice is not comparable.
+type roleBox struct {
+	roles []chat.Role
+}
+
+type modelBox struct {
+	models []chat.ListedModel
+}
+
 // desk is one window: the shelf, the chapter, and one continuation.
 type desk struct {
 	root     string
@@ -36,22 +46,37 @@ type desk struct {
 	beat      string
 	people    string
 
-	books        *ui.Signal[*shelf]
-	showSettings *ui.Signal[bool]
-	heading      *ui.Signal[string]
-	body         *ui.Signal[string]
-	proposal     *ui.Signal[string]
-	note         *ui.Signal[string]
-	baseURL      *ui.Signal[string]
-	modelName    *ui.Signal[string]
-	protocol     *ui.Signal[string]
-	keyInput     *ui.Signal[string]
-	keyMasked    *ui.Signal[string]
-	selected     *ui.Signal[string]
-	section      *ui.Signal[string]
-	doc          *richtext.Document
-	draft        *ui.Signal[string]
-	writing      *ui.Signal[bool]
+	books          *ui.Signal[*shelf]
+	showSettings   *ui.Signal[bool]
+	heading        *ui.Signal[string]
+	body           *ui.Signal[string]
+	proposal       *ui.Signal[string]
+	note           *ui.Signal[string]
+	baseURL        *ui.Signal[string]
+	modelName      *ui.Signal[string]
+	protocol       *ui.Signal[string]
+	keyInput       *ui.Signal[string]
+	keyMasked      *ui.Signal[string]
+	selected       *ui.Signal[string]
+	section        *ui.Signal[string]
+	doc            *richtext.Document
+	draft          *ui.Signal[string]
+	writing        *ui.Signal[bool]
+	ask            *ui.Signal[string]
+	showNotes      *ui.Signal[bool]
+	outlineText    *ui.Signal[string]
+	beatText       *ui.Signal[string]
+	peopleText     *ui.Signal[string]
+	pictureNote    *ui.Signal[string]
+	roles          *ui.Signal[*roleBox]
+	localModels    *ui.Signal[*modelBox]
+	localNote      *ui.Signal[string]
+	mention        *ui.Signal[string]
+	brief          *ui.Signal[string]
+	roleModel      *ui.Signal[string]
+	catalogNote    *ui.Signal[string]
+	chosenProvider *ui.Signal[string]
+	picture        *chat.Image
 
 	running   bool
 	cancel    context.CancelFunc
@@ -64,25 +89,39 @@ type desk struct {
 
 func newDesk(root, home string) *desk {
 	d := &desk{
-		root:         root,
-		home:         home,
-		generate:     chat.Generate,
-		books:        ui.NewSignal[*shelf](nil),
-		showSettings: ui.NewSignal(false),
-		heading:      ui.NewSignal("Shasha Writer"),
-		body:         ui.NewSignal(""),
-		proposal:     ui.NewSignal(""),
-		note:         ui.NewSignal("改稿先看过，采用后才进正文。"),
-		baseURL:      ui.NewSignal(""),
-		modelName:    ui.NewSignal(""),
-		protocol:     ui.NewSignal(chat.ProtocolCompletions),
-		keyInput:     ui.NewSignal(""),
-		keyMasked:    ui.NewSignal("还没有密钥。"),
-		selected:     ui.NewSignal(""),
-		section:      ui.NewSignal("模型"),
-		doc:          richtext.NewDocument(richtext.NewText("")),
-		draft:        ui.NewSignal(""),
-		writing:      ui.NewSignal(false),
+		root:           root,
+		home:           home,
+		generate:       chat.Generate,
+		books:          ui.NewSignal[*shelf](nil),
+		showSettings:   ui.NewSignal(false),
+		heading:        ui.NewSignal("Shasha Writer"),
+		body:           ui.NewSignal(""),
+		proposal:       ui.NewSignal(""),
+		note:           ui.NewSignal("改稿先看过，采用后才进正文。"),
+		baseURL:        ui.NewSignal(""),
+		modelName:      ui.NewSignal(""),
+		protocol:       ui.NewSignal(chat.ProtocolCompletions),
+		keyInput:       ui.NewSignal(""),
+		keyMasked:      ui.NewSignal("还没有密钥。"),
+		selected:       ui.NewSignal(""),
+		section:        ui.NewSignal("模型"),
+		doc:            richtext.NewDocument(richtext.NewText("")),
+		draft:          ui.NewSignal(""),
+		writing:        ui.NewSignal(false),
+		ask:            ui.NewSignal(""),
+		showNotes:      ui.NewSignal(false),
+		outlineText:    ui.NewSignal(""),
+		beatText:       ui.NewSignal(""),
+		peopleText:     ui.NewSignal(""),
+		pictureNote:    ui.NewSignal(""),
+		roles:          ui.NewSignal[*roleBox](nil),
+		localModels:    ui.NewSignal[*modelBox](nil),
+		localNote:      ui.NewSignal(""),
+		mention:        ui.NewSignal(""),
+		brief:          ui.NewSignal(""),
+		roleModel:      ui.NewSignal(""),
+		catalogNote:    ui.NewSignal(""),
+		chosenProvider: ui.NewSignal(""),
 	}
 	if view, err := settings.Public(home); err != nil {
 		d.note.Set(err.Error())
@@ -95,6 +134,7 @@ func newDesk(root, home string) *desk {
 		if view.Key.Configured {
 			d.keyMasked.Set("密钥 " + view.Key.Masked)
 		}
+		d.roles.Set(&roleBox{roles: append([]chat.Role(nil), view.Roles...)})
 	}
 	index, err := library.List(root)
 	if err != nil {
@@ -144,6 +184,11 @@ func (d *desk) show(opened library.Opened) {
 	d.outline = opened.Outline
 	d.beat = opened.Beat
 	d.people = formatCards(opened.Characters)
+	if d.outlineText != nil {
+		d.outlineText.Set(opened.Outline)
+		d.beatText.Set(opened.Beat)
+		d.peopleText.Set(d.people)
+	}
 	title := opened.Book.Title
 	chapter := "未命名"
 	for _, item := range opened.Chapters {
@@ -168,15 +213,51 @@ func (d *desk) show(opened library.Opened) {
 }
 
 func (d *desk) saveCurrent() error {
-	manuscript := d.manuscript()
-	if d.bookID == "" || d.chapterID == "" || manuscript == d.saved {
+	if d.bookID == "" || d.chapterID == "" {
 		return nil
 	}
-	if err := library.Save(d.root, library.Fields{ID: d.bookID, ChapterID: d.chapterID, Manuscript: &manuscript}); err != nil {
+	manuscript := d.manuscript()
+	if manuscript != d.saved {
+		if err := library.Save(d.root, library.Fields{ID: d.bookID, ChapterID: d.chapterID, Manuscript: &manuscript}); err != nil {
+			return err
+		}
+		d.saved = manuscript
+	}
+	return d.saveNotes()
+}
+
+// saveNotes writes the outline and the chapter beat when they differ from disk.
+// It does not write the manuscript, the catalog, or the character cards.
+func (d *desk) saveNotes() error {
+	if d.bookID == "" || d.outlineText == nil {
+		return nil
+	}
+	outline := d.outlineText.Peek()
+	beat := d.beatText.Peek()
+	if outline == d.outline && beat == d.beat {
+		return nil
+	}
+	fields := library.Fields{ID: d.bookID, ChapterID: d.chapterID}
+	if outline != d.outline {
+		fields.Outline = &outline
+	}
+	if beat != d.beat {
+		fields.Beat = &beat
+	}
+	if err := library.Save(d.root, fields); err != nil {
 		return err
 	}
-	d.saved = manuscript
+	d.outline = outline
+	d.beat = beat
 	return nil
+}
+
+func (d *desk) saveNotesClick() {
+	if err := d.saveNotes(); err != nil {
+		d.note.Set(err.Error())
+		return
+	}
+	d.note.Set("大纲记下了。")
 }
 
 // setManuscript shows text in the editor and the body signal.
@@ -295,11 +376,34 @@ func (d *desk) start(kind string) {
 		return
 	}
 	body := d.manuscript()
+	outline, beat, people := d.outline, d.beat, d.people
+	if d.outlineText != nil {
+		outline = d.outlineText.Peek()
+		beat = d.beatText.Peek()
+		people = d.peopleText.Peek()
+	}
+	ask := ""
+	if d.ask != nil {
+		ask = d.ask.Peek()
+	}
+	var roles []chat.Role
+	if d.roles != nil {
+		if box := d.roles.Peek(); box != nil {
+			roles = box.roles
+		}
+	}
+	rest, brief, roleModel := chat.ApplyMention(ask, roles)
+	if brief != "" {
+		if strings.TrimSpace(people) != "" {
+			people += "\n"
+		}
+		people += brief
+	}
 	turn := chat.Turn{
 		Kind:       kind,
-		Outline:    d.outline,
-		Beat:       d.beat,
-		Characters: d.people,
+		Outline:    outline,
+		Beat:       beat,
+		Characters: people,
 		Before:     body,
 	}
 	editing := false
@@ -315,7 +419,11 @@ func (d *desk) start(kind string) {
 		turn.Before = string(runes[:start])
 		turn.Selection = selection
 		turn.After = string(runes[end:])
-		turn.Ask = "改得更顺一点。"
+		if strings.TrimSpace(rest) == "" {
+			rest = "改得更顺一点。"
+		}
+		turn.Ask = rest
+		turn.Image = d.picture
 		editing = true
 		editStart, editEnd, editWas = start, end, selection
 	}
@@ -324,7 +432,11 @@ func (d *desk) start(kind string) {
 		d.note.Set(err.Error())
 		return
 	}
+	if roleModel != "" {
+		endpoint.Model = roleModel
+	}
 	turn.Model = endpoint.Model
+	turn.Provider = chat.ProviderForModel(endpoint.Model)
 	ctx, cancel := context.WithCancel(context.Background())
 	token := d.gen
 	d.cancel = cancel
@@ -465,6 +577,137 @@ func (d *desk) saveSettings(clear bool) {
 	d.note.Set("模型记下了。")
 }
 
+// pickImage uses the clipboard when it holds a picture, and otherwise asks
+// for a file. Dialog.Open blocks, so the work stays off the UI callback.
+// Tests set desk.picture and do not click 贴图.
+func (d *desk) pickImage() {
+	host := ui.Current()
+	go func() {
+		if png := mygo.Clipboard.ReadImage(); len(png) > 0 {
+			host.Post(func() { d.attachPicture(png) })
+			return
+		}
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title: "选一张参考图",
+			Filters: []mygo.FileFilter{{
+				Name:       "图片",
+				Extensions: []string{"png", "jpg", "jpeg", "gif", "webp"},
+			}},
+		})
+		host.Post(func() {
+			if err != nil {
+				d.note.Set("这张图读不了。")
+				return
+			}
+			if len(paths) == 0 {
+				return
+			}
+			data, err := os.ReadFile(paths[0])
+			if err != nil {
+				d.note.Set("这张图读不了。")
+				return
+			}
+			d.attachPicture(data)
+		})
+	}()
+}
+
+func (d *desk) attachPicture(data []byte) {
+	image, err := chat.DecodePicture(data)
+	if err != nil {
+		d.note.Set(err.Error())
+		return
+	}
+	d.picture = image
+	d.pictureNote.Set("已贴上一张图。")
+	d.note.Set("已贴上一张图。")
+}
+
+func (d *desk) clearImage() {
+	d.picture = nil
+	d.pictureNote.Set("")
+	d.note.Set("参考图撤下了。")
+}
+
+func (d *desk) useProvider(item chat.Provider) {
+	d.protocol.Set(item.Protocol)
+	d.baseURL.Set(item.BaseURL)
+	d.chosenProvider.Set(item.ID)
+	if len(item.Models) > 0 {
+		d.modelName.Set(item.Models[0].ID)
+		d.catalogNote.Set("填进表单了。再到模型页记下。")
+		d.note.Set("填进表单了。再到模型页记下。")
+		return
+	}
+	note := item.Note
+	if note == "" {
+		note = "这家的模型 ID 要自己填。"
+	}
+	d.catalogNote.Set(note)
+	d.note.Set(note)
+}
+
+func (d *desk) addRole() {
+	var roles []chat.Role
+	if box := d.roles.Peek(); box != nil {
+		roles = append([]chat.Role(nil), box.roles...)
+	}
+	roles = append(roles, chat.Role{
+		Mention: d.mention.Peek(),
+		Brief:   d.brief.Peek(),
+		Model:   d.roleModel.Peek(),
+	})
+	d.writeRoles(roles, true)
+}
+
+func (d *desk) removeRole(mention string) {
+	var roles []chat.Role
+	if box := d.roles.Peek(); box != nil {
+		for _, role := range box.roles {
+			if role.Mention != mention {
+				roles = append(roles, role)
+			}
+		}
+	}
+	d.writeRoles(roles, false)
+}
+
+func (d *desk) writeRoles(roles []chat.Role, clear bool) {
+	view, err := settings.Save(d.home, settings.Patch{Roles: &roles})
+	if err != nil {
+		d.note.Set(err.Error())
+		return
+	}
+	d.roles.Set(&roleBox{roles: append([]chat.Role(nil), view.Roles...)})
+	if clear {
+		d.mention.Set("")
+		d.brief.Set("")
+		d.roleModel.Set("")
+	}
+	d.note.Set("角色记下了。")
+}
+
+func (d *desk) readLocalModels() {
+	base := d.baseURL.Peek()
+	d.localNote.Set("在读本机模型。")
+	host := ui.Current()
+	go func() {
+		models, message, err := chat.ListModels(context.Background(), base)
+		host.Post(func() {
+			if err != nil {
+				d.localModels.Set(&modelBox{})
+				d.localNote.Set(err.Error())
+				return
+			}
+			if len(models) > 24 {
+				models = models[:24]
+			}
+			d.localModels.Set(&modelBox{models: models})
+			d.localNote.Set(message)
+		})
+	}()
+}
+
 func str(value string) *string { return &value }
 
 var protocolChoices = []struct {
@@ -521,7 +764,7 @@ var (
 	muted  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 )
 
-var settingSections = []string{"模型", "外观", "语言"}
+var settingSections = []string{"模型", "目录", "角色", "外观", "语言"}
 
 var proseMarkdown = &markdown.Options{
 	PreserveLineBreaks: true,
@@ -596,6 +839,18 @@ func (d *desk) manuscriptPage() {
 		ui.Button("采用").OnClick(d.adopt)
 		ui.PrimaryButton("接着写").OnClick(d.continueDraft)
 	}).Label("改稿").Style(s.Width(s.Fill))
+	ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+		ui.TextInput(d.ask).Placeholder("改这一段时写一句，可以用 @称呼").Label("吩咐").Style(s.Grow(1), s.MinWidth(0))
+		ui.Button("大纲").OnClick(func() {
+			d.showNotes.Update(func(open bool) bool { return !open })
+		})
+		ui.Button("贴图").OnClick(d.pickImage)
+		ui.Button("撤下").OnClick(d.clearImage)
+	})
+	ui.Show(func() bool { return d.pictureNote.Get() != "" }, func() {
+		ui.Text(d.pictureNote).Style(muted)
+	})
+	d.notesPanel()
 	richtext.EditorBase(d.doc, richtext.EditorOptions{
 		Label:       "正文",
 		Placeholder: "从这里写",
@@ -613,6 +868,22 @@ func (d *desk) manuscriptPage() {
 	}).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
 	d.proposalCard()
 	ui.Text(d.note).Style(muted)
+}
+
+func (d *desk) notesPanel() {
+	ui.Show(func() bool { return d.showNotes.Get() }, func() {
+		ui.TextArea(d.outlineText).Lines(2, 3).Placeholder("这本书要往哪写").Label("总纲").Style(s.Width(s.Fill), s.MaxHeight(96))
+		ui.TextArea(d.beatText).Lines(2, 3).Placeholder("这一章的拍子").Label("章纲").Style(s.Width(s.Fill), s.MaxHeight(96))
+		ui.Text("人物").Style(muted)
+		ui.Text(func() string {
+			text := strings.TrimSpace(d.peopleText.Get())
+			if text == "" {
+				return "还没有人物。"
+			}
+			return text
+		}).Style(muted)
+		ui.Button("存大纲").OnClick(d.saveNotesClick)
+	})
 }
 
 func (d *desk) proposalCard() {
@@ -719,6 +990,10 @@ func (d *desk) sectionBody(name string) {
 		switch name {
 		case "模型":
 			d.modelSettings()
+		case "目录":
+			d.catalogSettings()
+		case "角色":
+			d.roleSettings()
 		case "外观":
 			d.lookSettings()
 		case "语言":
@@ -744,6 +1019,75 @@ func (d *desk) modelSettings() {
 	ui.Row().Style(s.Gap(8)).Children(func() {
 		ui.Button("记下").OnClick(func() { d.saveSettings(false) })
 		ui.Button("清除密钥").OnClick(func() { d.saveSettings(true) })
+		ui.Button("读取本机模型").OnClick(d.readLocalModels)
+	})
+	ui.Show(func() bool { return d.localNote.Get() != "" }, func() {
+		ui.Text(d.localNote).Style(muted)
+	})
+	ui.Show(func() bool {
+		box := d.localModels.Get()
+		return box != nil && len(box.models) > 0
+	}, func() {
+		ui.ScrollView().Style(s.MaxHeight(140), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.For(func() []chat.ListedModel {
+				box := d.localModels.Get()
+				if box == nil {
+					return nil
+				}
+				return box.models
+			}, func(item chat.ListedModel) string { return item.ID }, func(item chat.ListedModel) {
+				id := item.ID
+				ui.Button(id).OnClick(func() {
+					d.modelName.Set(id)
+					d.note.Set("模型填上了。记下之后才保存。")
+				})
+			})
+		})
+	})
+}
+
+func (d *desk) catalogSettings() {
+	ui.Text("目录").Style(s.FontWeight(s.Semibold))
+	ui.Text("点一家，表单会填上。再到模型页记下。").Style(muted)
+	ui.Show(func() bool { return d.catalogNote.Get() != "" }, func() {
+		ui.Text(d.catalogNote).Style(muted)
+	})
+	ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.MaxHeight(420), s.Width(s.Fill)).Children(func() {
+		ui.For(func() []chat.Provider { return chat.Catalog() }, func(item chat.Provider) string { return item.ID }, func(item chat.Provider) {
+			provider := item
+			ui.Button(provider.Name).Style(s.Width(s.Fill)).OnClick(func() { d.useProvider(provider) })
+		})
+		ui.For(func() []chat.Model {
+			id := d.chosenProvider.Get()
+			for _, item := range chat.Catalog() {
+				if item.ID == id {
+					return item.Models
+				}
+			}
+			return nil
+		}, func(item chat.Model) string { return item.ID }, func(item chat.Model) {
+			id := item.ID
+			ui.Button(item.Name).OnClick(func() { d.modelName.Set(id) })
+		})
+	})
+}
+
+func (d *desk) roleSettings() {
+	ui.Text("角色").Style(s.FontWeight(s.Semibold))
+	ui.Text("写 @称呼 时带上这个角色的交代。称呼里不要空格。").Style(muted)
+	ui.TextInput(d.mention).Placeholder("林夏").Label("称呼").Style(s.Width(s.Fill))
+	ui.TextInput(d.brief).Placeholder("这个人怎么说话").Label("交代").Style(s.Width(s.Fill))
+	ui.TextInput(d.roleModel).Placeholder("不填就用当前模型").Label("角色模型").Style(s.Width(s.Fill))
+	ui.Button("加上").OnClick(d.addRole)
+	ui.For(func() []chat.Role {
+		box := d.roles.Get()
+		if box == nil {
+			return nil
+		}
+		return box.roles
+	}, func(role chat.Role) string { return role.ID }, func(role chat.Role) {
+		mention := role.Mention
+		ui.Button("去掉" + mention).OnClick(func() { d.removeRole(mention) })
 	})
 }
 

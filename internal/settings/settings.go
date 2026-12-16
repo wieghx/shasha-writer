@@ -6,8 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/wieghx/shasha-writer/internal/chat"
 	"github.com/wieghx/shasha-writer/internal/library"
 	"gopkg.in/yaml.v3"
@@ -21,6 +24,7 @@ type View struct {
 	BaseURL  string
 	Model    string
 	Key      KeyView
+	Roles    []chat.Role
 	Ready    bool
 }
 
@@ -37,14 +41,21 @@ type Patch struct {
 	BaseURL  *string
 	Model    *string
 	Key      *string
+	Roles    *[]chat.Role
 	ClearKey bool
 }
 
 type stored struct {
-	Protocol string `json:"protocol,omitempty"`
-	BaseURL  string `json:"baseURL"`
-	Model    string `json:"model"`
+	Protocol string      `json:"protocol,omitempty"`
+	BaseURL  string      `json:"baseURL"`
+	Model    string      `json:"model"`
+	Roles    []chat.Role `json:"roles,omitempty"`
 }
+
+var (
+	mentionPattern = regexp.MustCompile(`^[\p{L}\p{N}_-]{1,16}$`)
+	uuidPattern    = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
 
 type credentials struct {
 	Version int               `yaml:"version"`
@@ -106,6 +117,13 @@ func Save(home string, patch Patch) (View, error) {
 		}
 		settings.Model = modelName
 	}
+	if patch.Roles != nil {
+		roles, err := normalizeRoles(*patch.Roles)
+		if err != nil {
+			return View{}, err
+		}
+		settings.Roles = roles
+	}
 	if creds.Refs == nil {
 		creds.Refs = map[string]string{}
 	}
@@ -150,6 +168,7 @@ func viewOf(settings stored, creds credentials) View {
 		BaseURL:  settings.BaseURL,
 		Model:    settings.Model,
 		Key:      KeyView{Configured: key != "", Masked: maskSecret(key)},
+		Roles:    append([]chat.Role(nil), settings.Roles...),
 	}
 	view.Ready = err == nil && view.Key.Configured && view.Model != "" && checkBase(view.BaseURL) == nil
 	return view
@@ -219,6 +238,45 @@ func replace(file string, text []byte, mode os.FileMode) error {
 		return errors.New("设置写不了。")
 	}
 	return os.Chmod(file, mode)
+}
+
+func normalizeRoles(raw []chat.Role) ([]chat.Role, error) {
+	if len(raw) > 8 {
+		return nil, errors.New("角色最多八个。")
+	}
+	roles := make([]chat.Role, 0, len(raw))
+	seen := map[string]bool{}
+	for _, item := range raw {
+		mention := strings.TrimSpace(item.Mention)
+		if !mentionPattern.MatchString(mention) {
+			if mention == "" {
+				return nil, errors.New("给角色起一个称呼。")
+			}
+			return nil, errors.New("称呼用文字或数字，不要空格。")
+		}
+		if seen[mention] {
+			return nil, errors.New("两个角色不要用同一个称呼。")
+		}
+		seen[mention] = true
+		brief := strings.TrimSpace(item.Brief)
+		if utf8.RuneCountInString(brief) > 400 {
+			brief = string([]rune(brief)[:400])
+		}
+		modelName := strings.TrimSpace(item.Model)
+		if modelName != "" {
+			var err error
+			modelName, err = chat.NormalizeModel(modelName)
+			if err != nil {
+				return nil, err
+			}
+		}
+		id := strings.TrimSpace(item.ID)
+		if !uuidPattern.MatchString(id) {
+			id = uuid.NewString()
+		}
+		roles = append(roles, chat.Role{ID: id, Mention: mention, Brief: brief, Model: modelName})
+	}
+	return roles, nil
 }
 
 func checkBase(value string) error {

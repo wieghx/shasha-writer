@@ -21,8 +21,8 @@ type Endpoint struct {
 	APIKey   string
 }
 
-// Open returns a chat model for Chat Completions.
-// The other three protocols are checked and then refused, so they are not sent as completions.
+// Open returns a chat model for the endpoint's protocol.
+// Responses, Claude, and Gemini each use their own request. None of them is sent as Chat Completions.
 // It does not call the network.
 func Open(ctx context.Context, endpoint Endpoint) (model.ToolCallingChatModel, error) {
 	if strings.TrimSpace(endpoint.APIKey) == "" {
@@ -44,7 +44,7 @@ func Open(ctx context.Context, endpoint Endpoint) (model.ToolCallingChatModel, e
 		return nil, err
 	}
 	if protocol != ProtocolCompletions {
-		return nil, errors.New(notSent)
+		return openWire(protocol, base, modelName, endpoint.APIKey), nil
 	}
 	limit := maxTokens
 	chatModel, err := openai.NewChatModel(ctx, &openai.ChatModelConfig{
