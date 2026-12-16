@@ -2,6 +2,19 @@
 
 Shasha Writer 是一本放在自己电脑上的长篇写作台。
 
-这一支从空历史重写。窗口用 MyGo，改稿用 Eino 的 ChatModel。密钥留在本机，界面只看到脱敏结果。
+这一支从空历史重写。窗口是 MyGo 自己画的。改稿用 Eino 的 ChatModel，密钥留在本机，界面只看到脱敏结果。
 
-上一版是 Electron 窗口加 DeepSeek Harness，代码在 `electron` 分支。书仍在应用数据目录的 `books/` 里，格式先沿用那一版。
+```text
+MyGo 窗口          main.go
+    ├─ 书库         internal/library    读、写、迁旧稿
+    ├─ 设置         internal/settings   协议和密钥分开
+    └─ 一次改稿     internal/chat       四条协议、停下、看图、脱敏
+```
+
+书仍在应用数据目录的 `books/` 里，和 `electron` 分支同一份。macOS 上是 `~/Library/Application Support/shasha-writer/books`。`SHASHA_BOOKS_ROOT` 可以改这个目录。只改正文时，写这一章的 `.md`，不改 `book.json`，也不改 `index.json`。
+
+模型地址、协议和模型名写在旁边的 `home/shasha-settings.json`。密钥写在 `home/.credentials.yaml`，窗口只看到脱敏结果。`SHASHA_HOME` 可以改这个目录。四条协议都能记下：OpenAI 补全、OpenAI 响应、Claude、Gemini。这一轮发出去的是补全。另外三条会认出来，不会当成补全去发。
+
+接着写接在章末。选中一段再改，采用时只换那一段；这段如果已经变了，就不换。停下之后，已经到达的半截留在下面对照。采用后才进正文，保存后才落盘。
+
+上一版是 Electron 窗口加 DeepSeek Harness，代码在 `electron` 分支。

@@ -1,9 +1,7 @@
 # MyGo 和 Go 的构建产物
-.mygo/
-build/
-dist/
-*.exe
-*.test
+/build/
+/.mygo/
+mygo_windows_*.syso
 
 # 本机密钥。不要提交。
 var/
