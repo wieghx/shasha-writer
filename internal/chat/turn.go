@@ -89,6 +89,9 @@ func prepare(turn Turn) (string, *Image, error) {
 	switch turn.Kind {
 	case KindContinue:
 		prompt = ContinuePrompt(turn.Before, turn.Outline, turn.Beat, turn.Characters)
+		if ask := strings.TrimSpace(turn.Ask); ask != "" {
+			prompt = "用户说：\n" + ask + "\n\n" + prompt
+		}
 	case KindEdit:
 		if strings.TrimSpace(turn.Ask) == "" {
 			return "", nil, errors.New("先写一句要它怎么改。")

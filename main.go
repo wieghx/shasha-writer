@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -31,6 +32,25 @@ type roleBox struct {
 
 type modelBox struct {
 	models []chat.ListedModel
+}
+
+// talkItem is one line in the right-hand conversation.
+type talkItem struct {
+	ID       string
+	From     string
+	Text     string
+	Quote    string
+	Kind     string
+	Note     string
+	Pending  bool
+	Stopped  bool
+	Error    bool
+	HasImage bool
+}
+
+// talkBox keeps the conversation in a signal. A slice is not comparable.
+type talkBox struct {
+	items []talkItem
 }
 
 // desk is one window: the shelf, the chapter, and one continuation.
@@ -76,9 +96,13 @@ type desk struct {
 	roleModel      *ui.Signal[string]
 	catalogNote    *ui.Signal[string]
 	chosenProvider *ui.Signal[string]
+	showTalk       *ui.Signal[bool]
+	talk           *ui.Signal[*talkBox]
 	picture        *chat.Image
 
 	running   bool
+	liveTalk  string
+	talkSeq   int
 	cancel    context.CancelFunc
 	gen       int
 	editing   bool
@@ -122,6 +146,8 @@ func newDesk(root, home string) *desk {
 		roleModel:      ui.NewSignal(""),
 		catalogNote:    ui.NewSignal(""),
 		chosenProvider: ui.NewSignal(""),
+		showTalk:       ui.NewSignal(true),
+		talk:           ui.NewSignal[*talkBox](nil),
 	}
 	if view, err := settings.Public(home); err != nil {
 		d.note.Set(err.Error())
@@ -356,6 +382,18 @@ func (d *desk) dropTurn() {
 	if d.draft != nil {
 		d.draft.Set("")
 	}
+	if id := d.liveTalk; id != "" {
+		d.patchTalk(id, func(item *talkItem) {
+			if !item.Pending {
+				return
+			}
+			item.Pending = false
+			item.Stopped = true
+			if strings.TrimSpace(item.Text) == "" {
+				item.Text = "已停下。"
+			}
+		})
+	}
 }
 
 func (d *desk) continueDraft() { d.start(chat.KindContinue) }
@@ -393,6 +431,7 @@ func (d *desk) start(kind string) {
 		}
 	}
 	rest, brief, roleModel := chat.ApplyMention(ask, roles)
+	rest = strings.TrimSpace(rest)
 	if brief != "" {
 		if strings.TrimSpace(people) != "" {
 			people += "\n"
@@ -405,6 +444,7 @@ func (d *desk) start(kind string) {
 		Beat:       beat,
 		Characters: people,
 		Before:     body,
+		Ask:        rest,
 	}
 	editing := false
 	editStart, editEnd := 0, 0
@@ -437,6 +477,28 @@ func (d *desk) start(kind string) {
 	}
 	turn.Model = endpoint.Model
 	turn.Provider = chat.ProviderForModel(endpoint.Model)
+	shown := strings.TrimSpace(turn.Ask)
+	quote := ""
+	hasImage := false
+	if kind == chat.KindEdit {
+		quote = compactQuote(turn.Selection)
+		if shown == "" {
+			shown = "改得更顺一点。"
+		}
+		if d.picture != nil {
+			hasImage = true
+			d.picture = nil
+			if d.pictureNote != nil {
+				d.pictureNote.Set("")
+			}
+		}
+	} else if shown == "" {
+		shown = "接着写。"
+	}
+	if d.ask != nil {
+		d.ask.Set("")
+	}
+	modelID := d.beginTalk(kind, shown, quote, hasImage)
 	ctx, cancel := context.WithCancel(context.Background())
 	token := d.gen
 	d.cancel = cancel
@@ -460,6 +522,7 @@ func (d *desk) start(kind string) {
 						return
 					}
 					d.draft.Set(arrived)
+					d.patchTalk(modelID, func(item *talkItem) { item.Text = arrived })
 				})
 			})
 		}, turn, []string{endpoint.APIKey})
@@ -474,10 +537,12 @@ func (d *desk) start(kind string) {
 				d.editing = false
 				d.draft.Set("")
 				d.note.Set(err.Error())
+				d.finishTalk(modelID, err.Error(), true, false)
 				return
 			}
 			d.draft.Set(result.Text)
 			d.proposal.Set(result.Text)
+			d.finishTalk(modelID, result.Text, false, result.Stopped)
 			if result.Stopped {
 				d.note.Set("停在半截。还没写进正文。")
 				return
@@ -529,11 +594,13 @@ func (d *desk) adopt() {
 		runes := []rune(body)
 		if d.editStart < 0 || d.editEnd > len(runes) || d.editStart > d.editEnd || string(runes[d.editStart:d.editEnd]) != d.editWas {
 			d.note.Set("正文已经变了，这段没有换。")
+			d.markTalk("这段已经不在了。")
 			return
 		}
 		d.setManuscript(string(runes[:d.editStart]) + addition + string(runes[d.editEnd:]))
 		d.clearProposal()
 		d.editing = false
+		d.markTalk("已放进正文。")
 		d.note.Set("已放进正文。还没存盘。")
 		return
 	}
@@ -542,6 +609,7 @@ func (d *desk) adopt() {
 	}
 	d.setManuscript(body + addition + "\n")
 	d.clearProposal()
+	d.markTalk("已放进正文。")
 	d.note.Set("已放进正文。还没存盘。")
 }
 
@@ -549,6 +617,107 @@ func (d *desk) clearProposal() {
 	d.proposal.Set("")
 	d.draft.Set("")
 	d.writing.Set(false)
+}
+
+func (d *desk) sendTalk() {
+	if d.running {
+		d.stop()
+		return
+	}
+	if _, _, _, ok := d.selection(d.manuscript()); ok {
+		d.rewriteSelection()
+		return
+	}
+	d.continueDraft()
+}
+
+func (d *desk) retryLast() {
+	items := d.talkItems()
+	if len(items) < 2 {
+		return
+	}
+	model := items[len(items)-1]
+	user := items[len(items)-2]
+	if model.From != "model" || model.Pending || user.From != "user" {
+		return
+	}
+	ask := user.Text
+	if ask == "接着写。" || ask == "改得更顺一点。" {
+		ask = ""
+	}
+	if d.ask != nil {
+		d.ask.Set(ask)
+	}
+	kind := model.Kind
+	if kind == "" {
+		kind = chat.KindContinue
+	}
+	d.start(kind)
+}
+
+func (d *desk) talkItems() []talkItem {
+	if d.talk == nil {
+		return nil
+	}
+	box := d.talk.Peek()
+	if box == nil {
+		return nil
+	}
+	return append([]talkItem(nil), box.items...)
+}
+
+func (d *desk) beginTalk(kind, text, quote string, hasImage bool) string {
+	d.talkSeq++
+	userID := "u" + strconv.Itoa(d.talkSeq)
+	d.talkSeq++
+	modelID := "m" + strconv.Itoa(d.talkSeq)
+	items := d.talkItems()
+	items = append(items,
+		talkItem{ID: userID, From: "user", Text: text, Quote: quote, HasImage: hasImage},
+		talkItem{ID: modelID, From: "model", Kind: kind, Pending: true},
+	)
+	if d.talk != nil {
+		d.talk.Set(&talkBox{items: items})
+	}
+	d.liveTalk = modelID
+	return modelID
+}
+
+func (d *desk) patchTalk(id string, fn func(*talkItem)) {
+	if d.talk == nil || id == "" || fn == nil {
+		return
+	}
+	items := d.talkItems()
+	for i := range items {
+		if items[i].ID != id {
+			continue
+		}
+		fn(&items[i])
+		d.talk.Set(&talkBox{items: items})
+		return
+	}
+}
+
+func (d *desk) finishTalk(id, text string, failed, stopped bool) {
+	d.patchTalk(id, func(item *talkItem) {
+		item.Pending = false
+		item.Error = failed
+		item.Stopped = stopped
+		item.Text = text
+	})
+}
+
+func (d *desk) markTalk(note string) {
+	d.patchTalk(d.liveTalk, func(item *talkItem) { item.Note = note })
+}
+
+func compactQuote(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) > 48 {
+		return string(runes[:48]) + "…"
+	}
+	return text
 }
 
 func (d *desk) saveSettings(clear bool) {
@@ -810,10 +979,13 @@ var paperLight, paperDark *ui.Theme
 
 func (d *desk) view() {
 	ui.Current().SetThemes(paperLight, paperDark)
+	bar := ui.Current().TitleBar()
 	d.followSelection()
 	ui.Row().Style(page).Children(func() {
 		ui.Column().Style(column).Children(func() {
-			ui.Row().Style(s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
+			// The hidden title bar leaves the traffic lights over the sidebar.
+			dragRoom(bar, func() bool { return bar.Get().Left > 0 })
+			ui.Row().DragWindow().Style(s.Padding(0, 12), s.Gap(6), s.Align(s.Center)).Children(func() {
 				ui.Text("沙沙").Style(s.FontWeight(s.Semibold), s.Grow(1))
 				ui.Button("新书").OnClick(d.newBook)
 				ui.Button("设置").OnClick(func() {
@@ -823,13 +995,24 @@ func (d *desk) view() {
 			d.bookList()
 		})
 		ui.Column().Style(sheet).Children(func() {
+			dragRoom(bar, func() bool { return d.showSettings.Get() && bar.Get().Right > 0 })
 			ui.Show(d.showSettings, d.settingsPage, d.manuscriptPage)
 		})
+		ui.Show(func() bool { return !d.showSettings.Get() }, func() { d.talkColumn(bar) })
+	})
+}
+
+// dragRoom keeps a strip clear of the window controls and drags the window from it.
+func dragRoom(bar ui.Reader[ui.TitleBar], when func() bool) {
+	ui.Show(when, func() {
+		ui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.Height(bar.Get().Bottom), s.Width(s.Fill))
+		}))
 	})
 }
 
 func (d *desk) manuscriptPage() {
-	ui.Text(d.heading).Style(title)
+	ui.Text(d.heading).DragWindow().Style(title)
 	ui.Toolbar(func() {
 		ui.Button("保存").OnClick(d.saveClick)
 		ui.Button("新章").OnClick(d.newChapter)
@@ -839,16 +1022,8 @@ func (d *desk) manuscriptPage() {
 		ui.Button("采用").OnClick(d.adopt)
 		ui.PrimaryButton("接着写").OnClick(d.continueDraft)
 	}).Label("改稿").Style(s.Width(s.Fill))
-	ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
-		ui.TextInput(d.ask).Placeholder("改这一段时写一句，可以用 @称呼").Label("吩咐").Style(s.Grow(1), s.MinWidth(0))
-		ui.Button("大纲").OnClick(func() {
-			d.showNotes.Update(func(open bool) bool { return !open })
-		})
-		ui.Button("贴图").OnClick(d.pickImage)
-		ui.Button("撤下").OnClick(d.clearImage)
-	})
-	ui.Show(func() bool { return d.pictureNote.Get() != "" }, func() {
-		ui.Text(d.pictureNote).Style(muted)
+	ui.Button("大纲").OnClick(func() {
+		d.showNotes.Update(func(open bool) bool { return !open })
 	})
 	d.notesPanel()
 	richtext.EditorBase(d.doc, richtext.EditorOptions{
@@ -883,6 +1058,138 @@ func (d *desk) notesPanel() {
 			return text
 		}).Style(muted)
 		ui.Button("存大纲").OnClick(d.saveNotesClick)
+	})
+}
+
+func (d *desk) talkColumn(bar ui.Reader[ui.TitleBar]) {
+	clearRight := func() bool { return bar.Get().Right > 0 }
+	ui.Show(func() bool { return !d.showTalk.Get() }, func() {
+		ui.Column().Style(s.Width(48), s.NoShrink(true), s.Height(s.Fill), s.Padding(12, 4), s.Background(s.Palette.Surface)).Children(func() {
+			dragRoom(bar, clearRight)
+			ui.Button("对话").OnClick(func() { d.showTalk.Set(true) })
+		})
+	})
+	ui.Show(d.showTalk, func() {
+		ui.Column().Style(s.Width(240), s.NoShrink(true), s.Height(s.Fill), s.Padding(12, 10), s.Gap(8), s.Background(s.Palette.Surface)).Children(func() {
+			dragRoom(bar, clearRight)
+			ui.Row().DragWindow().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text("对话").Style(s.FontWeight(s.Semibold), s.Grow(1))
+				ui.Button("收起").OnClick(func() { d.showTalk.Set(false) })
+			})
+			ui.ScrollView().Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+				ui.Show(func() bool {
+					box := d.talk.Get()
+					return box == nil || len(box.items) == 0
+				}, func() {
+					ui.Text("选中一段，在下面说怎么改。可以用 @称呼，也可以贴一张图。").Style(muted)
+				})
+				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					d.talkLog()
+				})
+			})
+			d.talkCompose()
+		})
+	})
+}
+
+func (d *desk) talkLog() {
+	ui.For(func() []talkItem {
+		box := d.talk.Get()
+		if box == nil {
+			return nil
+		}
+		return box.items
+	}, func(item talkItem) string { return item.ID }, func(item talkItem) {
+		if item.From == "user" {
+			ui.Column().Style(s.Padding(8, 10), s.Gap(4), s.Radius(8), s.Background(s.Palette.Background), s.Width(s.Fill)).Children(func() {
+				if item.Quote != "" {
+					ui.Text(item.Quote).Style(muted)
+				}
+				if item.HasImage {
+					ui.Text("附了一张图。").Style(muted)
+				}
+				ui.Text(item.Text)
+			})
+			return
+		}
+		ui.Column().Style(s.Padding(8, 10), s.Gap(4), s.Radius(8), s.Width(s.Fill)).Children(func() {
+			text := item.Text
+			if item.Pending && strings.TrimSpace(text) == "" {
+				text = "正在写…"
+			}
+			ui.Text(text)
+			if item.Stopped {
+				ui.Text("未写完。").Style(muted)
+			}
+			if item.Note != "" {
+				ui.Text(item.Note).Style(muted)
+			}
+			if item.Error {
+				ui.Button("打开设置").OnClick(func() { d.showSettings.Set(true) })
+			}
+			d.talkActions(item)
+		})
+	})
+}
+
+func (d *desk) talkActions(item talkItem) {
+	if item.Pending || item.Error || strings.TrimSpace(item.Text) == "" {
+		return
+	}
+	ui.Row().Style(s.Gap(6)).Children(func() {
+		text := item.Text
+		id := item.ID
+		ui.Button("复制").OnClick(func() {
+			mygo.Clipboard.WriteText(text)
+			d.patchTalk(id, func(item *talkItem) { item.Note = "已复制。" })
+		})
+		ui.Show(func() bool {
+			if d.writing.Get() {
+				return false
+			}
+			box := d.talk.Get()
+			return box != nil && len(box.items) > 0 && box.items[len(box.items)-1].ID == id
+		}, func() {
+			ui.Button("再写一次").OnClick(d.retryLast)
+		})
+		ui.Show(func() bool {
+			return id == d.liveTalk && strings.TrimSpace(d.proposal.Get()) != ""
+		}, func() {
+			ui.Button("采用").OnClick(d.adopt)
+		})
+	})
+}
+
+func (d *desk) talkCompose() {
+	ui.For(func() []chat.Role {
+		box := d.roles.Get()
+		if box == nil {
+			return nil
+		}
+		return box.roles
+	}, func(role chat.Role) string { return role.ID }, func(role chat.Role) {
+		mention := role.Mention
+		ui.Button("@" + mention).OnClick(func() {
+			current := strings.TrimSpace(d.ask.Peek())
+			if current == "" {
+				d.ask.Set("@" + mention + " ")
+				return
+			}
+			d.ask.Set(current + " @" + mention + " ")
+		})
+	})
+	ui.TextArea(d.ask).Lines(2, 4).Placeholder("@编辑 把这段改得更冷一点").Label("对这段说").Style(s.Width(s.Fill), s.MaxHeight(96))
+	ui.Show(func() bool { return d.pictureNote.Get() != "" }, func() {
+		ui.Text(d.pictureNote).Style(muted)
+	})
+	ui.Row().Style(s.Gap(6)).Children(func() {
+		ui.Button("贴图").OnClick(d.pickImage)
+		ui.Button("撤下").OnClick(d.clearImage)
+		ui.Show(d.writing, func() {
+			ui.Button("停下").OnClick(d.stop)
+		}, func() {
+			ui.PrimaryButton("发送").OnClick(d.sendTalk)
+		})
 	})
 }
 
@@ -1113,13 +1420,14 @@ func main() {
 	d := newDesk(root, home)
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Shasha Writer",
-			Width:     960,
-			Height:    720,
-			MinWidth:  640,
-			MinHeight: 480,
-			StateKey:  "main",
-			Content:   ui.View(d.view),
+			Title:         "Shasha Writer",
+			Width:         960,
+			Height:        720,
+			MinWidth:      640,
+			MinHeight:     480,
+			StateKey:      "main",
+			TitleBarStyle: mygo.TitleBarHidden,
+			Content:       ui.View(d.view),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {

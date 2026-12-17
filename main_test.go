@@ -523,6 +523,62 @@ func TestDeskListsLocalModelsWithoutSaving(t *testing.T) {
 	}
 }
 
+func TestDeskTalksOnTheRight(t *testing.T) {
+	root := writeFixture(t)
+	home := t.TempDir()
+	saveDemo(t, home)
+	d := newDesk(root, home)
+	var prompt string
+	d.generate = func(_ context.Context, _ chat.Endpoint, text string, _ *chat.Image, _ func(string)) (string, error) {
+		prompt = text
+		return "岸边。", nil
+	}
+	tt := ui.NewTester(d.view, 960, 720)
+	if !tt.HasText("对话") || !tt.HasText("在下面说怎么改") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	d.ask.Set("写轻一点")
+	d.doc.SetSelection(0, 2)
+	if err := tt.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, d, func() bool { return d.proposal.Peek() == "岸边。" })
+	tt.Frame()
+	if !tt.HasText("写轻一点") || !tt.HasText("岸边。") || !strings.Contains(prompt, "写轻一点") || !strings.Contains(prompt, "海边") {
+		t.Fatalf("prompt %s texts %q", prompt, tt.Texts())
+	}
+	if err := tt.Click("收起"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("对话"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("写轻一点") {
+		t.Fatal("the exchange disappeared")
+	}
+	if err := tt.Click("采用"); err != nil {
+		t.Fatal(err)
+	}
+	if d.body.Peek() != "岸边。有灯。\n" {
+		t.Fatalf("body %q", d.body.Peek())
+	}
+	if !tt.HasText("已放进正文。") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	d.generate = func(_ context.Context, _ chat.Endpoint, text string, _ *chat.Image, _ func(string)) (string, error) {
+		prompt = text
+		return "又来了。", nil
+	}
+	d.ask.Set("再写一段")
+	if err := tt.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, d, func() bool { return d.proposal.Peek() == "又来了。" })
+	if !strings.Contains(prompt, "用户说：") || !strings.Contains(prompt, "再写一段") {
+		t.Fatalf("prompt %s", prompt)
+	}
+}
+
 func plain(d *desk) string {
 	return ui.Untrack(func() string { return d.doc.Text().PlainText() })
 }
