@@ -1,0 +1,45 @@
+# 推送到 main、以及拉取请求时跑测试，并确认三个桌面系统都能编过。
+# 不用 cgo：界面测试走 MyGo 的 Tester，不打开窗口。
+
+name: 测试
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: 三个系统都能编过
+        run: |
+          GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null .
+          GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null .
+          GOOS=darwin GOARCH=amd64 go build -trimpath -o /dev/null .
+          GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null .
